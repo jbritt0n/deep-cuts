@@ -93,6 +93,7 @@ export function ReviewPage() {
           <div className="justify-self-center"><ClockFace data={y.clock} size={300} /></div>
         </div>
         <div className="mt-6 flex flex-wrap items-center gap-3">
+          <Link to={`/review/pressing${params.toString() ? `?${params.toString()}` : ''}`} className="rounded-full bg-amber px-4 py-2 text-sm font-medium text-ink transition hover:brightness-110">▶ Play The Pressing</Link>
           <MakePlaylistButton name={`Deep Cuts · ${y.label}`} tracks={y.topTracks} kind="insight" description={`${fmtInt(y.hours)} hours, ${fmtInt(y.plays)} plays. Made with Deep Cuts.`} note={`review:${y.period.from}:${y.period.to}`} poolRange={[y.period.from, y.period.to]} />
           <button onClick={async () => {
             const html = yearReviewHtml(y);

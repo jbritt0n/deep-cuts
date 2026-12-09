@@ -1,0 +1,87 @@
+/**
+ * The Pressing as one self-contained HTML file: a tap-through story of the very cards the app drew (embedded as
+ * images, so it looks identical anywhere and works offline), a contact-sheet view with a download link on every
+ * card, and liner notes — the same numbers as text, selectable and searchable. No scripts or fonts from anywhere.
+ */
+import { C } from './theme';
+import { SHAPE_LABELS, fmtHours, fmtInt } from './format';
+import { fmtListeners, listenersAt, type Pressing } from './pressingQueries';
+
+export type EmbeddedCard = { id: string; title: string; side: string; file: string; dataUrl: string; w: number; h: number };
+
+export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+export function linerNotes(p: Pressing): { h: string; items: string[] }[] {
+  const y = p.review, out: { h: string; items: string[] }[] = [];
+  out.push({ h: 'The numbers', items: [`${fmtInt(y.hours)} hours · ${fmtInt(y.plays)} plays`, `${fmtInt(y.artists)} artists (${fmtInt(y.newArtists)} new) · ${fmtInt(y.tracks)} tracks`, `Listened on ${fmtInt(y.days)} of ${fmtInt(y.spanDays)} days · skipped ${pct(y.skipRate)}`] });
+  if (y.topArtists.length) out.push({ h: 'Top artists', items: y.topArtists.map((a) => `${a.artist} — ${fmtHours(a.hours)}, ${fmtInt(a.plays)} plays`) });
+  if (y.topTracks.length) out.push({ h: 'Top tracks', items: y.topTracks.map((t) => `${t.track} — ${t.artist} · ${t.plays}×`) });
+  if (y.topAlbums.length) out.push({ h: 'Top albums', items: y.topAlbums.map((a) => `${a.album} — ${a.artist} · ${fmtHours(a.hours)}`) });
+  if (p.eras.length) out.push({ h: 'Eras', items: p.eras.map((e) => `${e.name} (${e.start} → ${e.inProgress ? 'now' : e.end}, ${e.weeks} weeks)`) });
+  if (p.depth) out.push({ h: 'The deep end', items: [`Average artist ≈ ${fmtListeners(listenersAt(p.depth.avg))} listeners (all-time ≈ ${fmtListeners(listenersAt(p.depth.allTime))})`, ...(p.depth.deepest ? [`Deepest cut: ${p.depth.deepest.artist} — ${fmtListeners(p.depth.deepest.listeners)} listeners, ${p.depth.deepest.plays} plays`] : []), `${pct(p.depth.underground)} of hours on artists under 50k listeners`] });
+  if (p.atlas) out.push({ h: `Atlas — ${p.atlas.countries} countries`, items: [...p.atlas.top.map((c) => `${c.name} — ${pct(c.share)}`), ...(p.atlas.newCountries.length ? [`New: ${p.atlas.newCountries.join(', ')}`] : [])] });
+  if (p.scenes) out.push({ h: 'Scenes', items: [...p.scenes.top.map((s) => `${s.label} — ${pct(s.share)}`), ...(p.scenes.newScene ? [`New: ${p.scenes.newScene}`] : [])] });
+  if (p.attention) out.push({ h: 'Attention', items: [`${pct(p.attention.attended)} heard with you in the room (${fmtInt(p.attention.attendedHours)} h)`, `${fmtInt(p.attention.sessions)} sessions${p.attention.topShape ? ` · signature: ${SHAPE_LABELS[p.attention.topShape]?.label ?? p.attention.topShape}` : ''}`] });
+  if (p.sound) out.push({ h: 'Sound', items: [`Average tempo ${Math.round(p.sound.bpm)} BPM`, ...(p.sound.energy != null ? [`Energy ${pct(p.sound.energy)}`] : []), `Minor key ${pct(p.sound.minor)}`, ...(p.sound.fastest ? [`Fastest: ${p.sound.fastest.track} — ${p.sound.fastest.artist} (${p.sound.fastest.bpm})`] : [])] });
+  if (p.weather) out.push({ h: 'Weather', items: [...(p.weather.lift >= 1.15 ? [`${p.weather.label} days: ${p.weather.lift.toFixed(1)}× your usual share`] : []), ...(p.weather.rainSong ? [`Rainy-day song: ${p.weather.rainSong.track} — ${p.weather.rainSong.artist}`] : [])] });
+  if (p.words) out.push({ h: 'Words', items: [p.words.words.map((w) => w.text).join(' · ')] });
+  if (y.keptDiscoveries.length || y.droppedDiscoveries.length) out.push({ h: 'Discoveries', items: [`Stuck: ${y.keptDiscoveries.map((d) => d.artist).join(', ') || '—'}`, `Faded: ${y.droppedDiscoveries.map((d) => d.artist).join(', ') || '—'}`] });
+  if (p.awards.length) out.push({ h: 'Superlatives', items: p.awards.map((a) => `${a.title}: ${a.winner!.name} — ${a.winner!.stat}`) });
+  out.push({ h: `Matrix code ${p.matrix.code} — ${p.matrix.name}`, items: [p.matrix.line, ...p.matrix.axes.map((a) => `${a.letter} ${a.word}: ${a.receipt}`)] });
+  return out.filter((s) => s.items.length);
+}
+
+export function pressingHtml(p: Pressing, cards: EmbeddedCard[]): string {
+  const story = cards.filter((c) => c.side !== 'S');
+  const notes = linerNotes(p).map((s) => `<section><h3>${esc(s.h)}</h3><ul>${s.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul></section>`).join('');
+  const data = JSON.stringify(story.map((c) => ({ t: c.title, s: c.side, f: c.file }))).replace(/</g, '\\u003c');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>The Pressing · ${esc(p.review.label)}</title>
+<meta name="description" content="${esc(`${fmtInt(p.review.hours)} hours, ${p.matrix.code} — ${p.matrix.name}. Made with Deep Cuts.`)}">
+<style>
+:root{--ink:${C.ink};--surface:${C.surface};--line:${C.line};--cream:${C.cream};--dust:${C.dust};--amber:${C.amber}}
+*{box-sizing:border-box}html,body{margin:0;background:var(--ink);color:var(--cream);font:16px/1.5 Georgia,serif}
+header{display:flex;gap:12px;align-items:center;justify-content:space-between;max-width:1100px;margin:0 auto;padding:18px 20px;font:13px ui-monospace,monospace;color:var(--dust)}
+header b{color:var(--amber);font-weight:400}
+nav button{background:none;border:1px solid var(--line);color:var(--dust);border-radius:999px;padding:6px 14px;font:inherit;cursor:pointer}
+nav button[aria-pressed=true]{background:var(--amber);color:var(--ink);border-color:var(--amber)}
+#story{position:relative;margin:0 auto;height:calc(100vh - 76px);height:calc(100dvh - 76px);aspect-ratio:9/16;max-width:100vw;user-select:none;-webkit-user-select:none}
+#story img{width:100%;height:100%;object-fit:contain;border-radius:18px;display:block}
+.bars{position:absolute;top:10px;left:14px;right:14px;display:flex;gap:4px;z-index:2}
+.bars i{flex:1;height:3px;border-radius:2px;background:rgba(255,255,255,.25);overflow:hidden}.bars i b{display:block;height:100%;width:0;background:var(--cream)}
+.tap{position:absolute;top:0;bottom:0;width:35%;z-index:1;cursor:pointer}.tap.l{left:0}.tap.r{right:0;width:65%}
+.dl{position:absolute;bottom:14px;right:14px;z-index:3;background:rgba(0,0,0,.45);color:#fff;border-radius:999px;padding:8px 14px;font:12px ui-monospace,monospace;text-decoration:none}
+#sheet,#notes{max-width:1100px;margin:0 auto;padding:0 20px 60px}
+#sheet .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px}
+#sheet figure{margin:0}#sheet img{width:100%;border-radius:12px;border:1px solid var(--line)}
+#sheet figcaption{display:flex;justify-content:space-between;font:12px ui-monospace,monospace;color:var(--dust);margin-top:6px}#sheet a{color:var(--amber)}
+#notes{columns:2 320px;column-gap:40px}#notes section{break-inside:avoid;margin-bottom:28px}
+#notes h3{font:400 13px ui-monospace,monospace;color:var(--amber);letter-spacing:.06em;text-transform:uppercase;margin:0 0 8px}
+#notes ul{margin:0;padding:0;list-style:none}#notes li{padding:4px 0;border-bottom:1px solid var(--line)}
+footer{text-align:center;color:var(--dust);font:12px ui-monospace,monospace;padding:30px}
+[hidden]{display:none!important}
+</style></head><body>
+<header><span>THE PRESSING · <b>${esc(p.review.label)}</b> · ${esc(p.catalogue)}</span>
+<nav><button data-v="story" aria-pressed="true">Story</button> <button data-v="sheet" aria-pressed="false">Contact sheet</button> <button data-v="notes" aria-pressed="false">Liner notes</button></nav></header>
+<main>
+<div id="story" aria-live="polite"><div class="bars">${story.map(() => '<i><b></b></i>').join('')}</div>
+<div class="tap l" aria-label="Previous"></div><div class="tap r" aria-label="Next"></div>
+<img id="cur" alt=""><a class="dl" id="dl" download>save card ↓</a></div>
+<div id="sheet" hidden><div class="grid">${cards.map((c, k) => `<figure><img data-k="${k}" alt="${esc(c.title)}"><figcaption><span>${esc(c.side === 'S' ? 'Sleeve' : c.side === 'R' ? 'Run-out' : c.side)} · ${esc(c.title)}</span><a data-k="${k}" download="${esc(c.file.replace(/\.png$/, '.jpg'))}">save ↓</a></figcaption></figure>`).join('')}</div></div>
+<div id="notes" hidden>${notes}</div>
+</main>
+<footer>Made with Deep Cuts · computed on your own computer from your own listening · ${new Date().toISOString().slice(0, 10)}</footer>
+<script>
+(function(){var S=${data};var ALL=[${cards.map((c) => JSON.stringify(c.dataUrl)).join(',')}];var src=${JSON.stringify(cards.map((c, k) => (c.side !== 'S' ? k : -1)).filter((k) => k >= 0))}.map(function(k){return ALL[k]});
+[].forEach.call(document.querySelectorAll('#sheet [data-k]'),function(e){var u=ALL[+e.dataset.k];if(e.tagName==='IMG')e.src=u;else e.href=u;});
+var i=0,t0=0,dur=6500,paused=false,raf=0,img=document.getElementById('cur'),dl=document.getElementById('dl'),bars=[].slice.call(document.querySelectorAll('.bars b'));
+function show(n){i=Math.max(0,Math.min(S.length-1,n));img.src=src[i];img.alt=S[i].t;dl.href=src[i];dl.download=S[i].f.replace(/\.png$/,'.jpg');bars.forEach(function(b,k){b.style.width=k<i?'100%':'0'});t0=performance.now();}
+function tick(now){if(!paused&&!document.getElementById('story').hidden){var f=(now-t0)/dur;if(f>=1){if(i<S.length-1)show(i+1);else f=1;}bars[i].style.width=Math.min(100,f*100)+'%';}else t0=now-(parseFloat(bars[i].style.width)||0)/100*dur;raf=requestAnimationFrame(tick);}
+document.querySelector('.tap.l').onclick=function(){show(i-1)};document.querySelector('.tap.r').onclick=function(){show(i+1)};
+var st=document.getElementById('story');st.addEventListener('pointerdown',function(){paused=true});['pointerup','pointerleave','pointercancel'].forEach(function(e){st.addEventListener(e,function(){paused=false})});
+document.addEventListener('keydown',function(e){if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();show(i+1)}if(e.key==='ArrowLeft')show(i-1)});
+[].forEach.call(document.querySelectorAll('nav button'),function(b){b.onclick=function(){['story','sheet','notes'].forEach(function(v){document.getElementById(v).hidden=v!==b.dataset.v});[].forEach.call(document.querySelectorAll('nav button'),function(x){x.setAttribute('aria-pressed',String(x===b))});if(b.dataset.v==='story')show(i);}});
+show(0);raf=requestAnimationFrame(tick);})();
+</script></body></html>`;
+}

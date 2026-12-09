@@ -29,6 +29,7 @@ import { LyricsPage } from './pages/Lyrics';
 import { ActivityPage } from './pages/Activity';
 import { AskPage } from './pages/Ask';
 import { ReviewPage } from './pages/Review';
+import { PressingPage } from './pages/Pressing';
 import { DiscoveryPage } from './pages/Discovery';
 import { AchievementsPage } from './pages/Achievements';
 import { MoodsForecastPage } from './pages/MoodsForecast';
@@ -116,6 +117,7 @@ export function App() {
             <Route path="/blend" element={<BlendPage />} />
             <Route path="/wild" element={<WildPage />} />
             <Route path="/review" element={<ReviewPage />} />
+            <Route path="/review/pressing" element={<PressingPage />} />
             <Route path="/year" element={<Navigate to="/review" replace />} />
             <Route path="/sessions" element={<SessionsPage />} />
             <Route path="/sessions/:id" element={<SessionsPage />} />
