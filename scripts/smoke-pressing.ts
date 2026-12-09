@@ -7,6 +7,6 @@ setActiveFilter({ attentiveOnly: true, fromYear: null, toYear: null }); primeSet
 for (const p of [periodForYear(2025), periodLastDays(365), periodForYear(2026)]) {
   const t0 = performance.now(); const x = await pressing(p);
   console.log(`✓ pressing ${p.label} ${(performance.now() - t0).toFixed(0)} ms · ${x.catalogue} ${x.matrix.name}`);
-  const { review, ...rest } = x; console.log(JSON.stringify({ hours: review.hours, ...rest }, null, 0).slice(0, 2500));
+  console.log(JSON.stringify({ hours: x.review.hours, earworms: x.earworms, streak: x.streak, seasons: x.seasons, words: x.words, atlasNew: x.atlas?.newCountries }).slice(0, 2500));
 }
 console.log('pressing smoke OK');

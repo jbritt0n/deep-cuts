@@ -12,15 +12,19 @@ import { eras as allEras, periodReview, type Period, type YearReview } from './i
 import { awards, type Award } from './awardQueries';
 import { rangeWeather } from './weatherQueries';
 import { bucketInfo } from './weather';
+import { countryName } from './originQueries';
 
 export type PressingEra = { name: string; /** weeks inside the period */ start: string; end: string; weeks: number; hours: number; lead: string | null; inProgress: boolean };
 export type PressingDepth = { avg: number; allTime: number; coverage: number; deepest: { artist: string; listeners: number; plays: number } | null; surface: { artist: string; listeners: number; plays: number } | null; underground: number };
-export type PressingAtlas = { countries: number; top: { country: string; name: string; hours: number; share: number }[]; newCountries: string[]; coverage: number };
+export type PressingAtlas = { countries: number; top: { country: string; name: string; hours: number; share: number }[]; all: { country: string; hours: number }[]; newCountries: string[]; newCount: number; coverage: number };
 export type PressingScenes = { top: { scene: string; label: string; share: number }[]; newScene: string | null };
 export type PressingAttention = { attended: number; attendedHours: number; sessions: number; topShape: string | null; topShapeShare: number; albumShare: number };
 export type PressingSound = { bpm: number; energy: number | null; minor: number; coverage: number; fastest: { track: string; artist: string; bpm: number } | null; slowest: { track: string; artist: string; bpm: number } | null };
 export type PressingWeather = { label: string; glyph: string; lift: number; share: number; rainSong: { track: string; artist: string; plays: number } | null };
-export type PressingWords = { words: { text: string; weight: number }[]; tracks: number };
+export type PressingWords = { words: { text: string; weight: number }[]; tracks: number; distinctive: boolean };
+export type Earworm = { track: string; artist: string; plays: number; loopDays: number; bestRun: number; bestRunDay: string | null };
+export type PressingStreak = { days: number; from: string; to: string; bigDay: { day: string; hours: number; artist: string | null } | null; longestSession: { day: string; minutes: number; tracks: number } | null };
+export type Season = { name: 'Winter' | 'Spring' | 'Summer' | 'Autumn'; hours: number; artist: string | null; track: string | null; trackArtist: string | null };
 export type MatrixAxis = { id: 'time' | 'depth' | 'loyalty' | 'form'; letter: string; word: string; other: string; value: number; threshold: number; receipt: string };
 export type Matrix = { code: string; name: string; line: string; axes: MatrixAxis[] };
 
@@ -34,6 +38,9 @@ export type Pressing = {
   sound: PressingSound | null;
   weather: PressingWeather | null;
   words: PressingWords | null;
+  earworms: Earworm[];
+  streak: PressingStreak | null;
+  seasons: Season[];
   awards: Award[];
   topShare: number;
   matrix: Matrix;
@@ -46,10 +53,10 @@ export async function pressing(period: Period): Promise<Pressing> {
   const R = `played_at >= DATE '${period.from}' AND played_at < DATE '${period.to}'`;
   const W = `WHERE ${R} ${playsWhere()}`;
   const review = await periodReview(period, 10);
-  const [erasR, depth, atlas, scenes, attention, sound, weather, words, aw, ts] = await Promise.all([
+  const [erasR, depth, atlas, scenes, attention, sound, weather, words, aw, ts, ew, streak, seasons] = await Promise.all([
     safe(() => periodEras(period)), safe(() => periodDepth(W)), safe(() => periodAtlas(R, W)), safe(() => periodScenes(R, W)),
     safe(() => periodAttention(period)), safe(() => periodSound(W)), safe(() => periodWeather(period, W)), safe(() => periodWords(W)),
-    safe(() => awards(period)), safe(() => topShare(W)),
+    safe(() => awards(period)), safe(() => topShare(W)), safe(() => periodEarworms(W)), safe(() => periodStreak(W)), safe(() => periodSeasons(period, W)),
   ]);
   const matrix = matrixFor({ review, depth, topShare: ts ?? 0, attention });
   const slug = /^\d{4}$/.test(period.label) ? period.label : period.from.slice(0, 7).replace('-', '');
@@ -57,6 +64,7 @@ export async function pressing(period: Period): Promise<Pressing> {
     review, eras: erasR ?? [], depth: depth && depth.coverage >= 0.2 ? depth : null, atlas: atlas && atlas.countries > 0 ? atlas : null,
     scenes: scenes && scenes.top.length ? scenes : null, attention, sound: sound && sound.coverage >= 0.15 ? sound : null, weather,
     words: words && words.words.length >= 4 ? words : null, awards: (aw ?? []).filter((a) => a.available && a.winner), topShare: ts ?? 0,
+    earworms: ew ?? [], streak: streak && streak.days >= 3 ? streak : null, seasons: (seasons ?? []).filter((x) => x.artist).length >= 3 ? seasons! : [],
     matrix, catalogue: `DC-${slug}-${matrix.code}`,
   };
 }
@@ -91,13 +99,14 @@ async function periodDepth(W: string): Promise<PressingDepth> {
 }
 
 async function periodAtlas(R: string, W: string): Promise<PressingAtlas> {
-  const rows = await query(`SELECT o.country, ANY_VALUE(o.country_name) AS name, SUM(p.ms_played)/3600000.0 AS h FROM plays_resolved p JOIN artist_origin o USING (artist_id)
+  const rows = await query(`SELECT o.country, arg_max(o.country_name, 1) AS name, SUM(p.ms_played)/3600000.0 AS h FROM plays_resolved p JOIN artist_origin o USING (artist_id)
     ${W.replace(/played_at/g, 'p.played_at')} AND o.country IS NOT NULL GROUP BY 1 ORDER BY h DESC`);
   const [cov] = await query(`SELECT SUM(ms_played) FILTER (WHERE artist_id IN (SELECT artist_id FROM artist_origin WHERE country IS NOT NULL)) * 1.0 / NULLIF(SUM(ms_played), 0) AS c FROM plays_resolved ${W}`);
-  const fresh = await query(`WITH f AS (SELECT o.country, ANY_VALUE(o.country_name) AS name, MIN(p.played_at) AS first_at FROM plays_resolved p JOIN artist_origin o USING (artist_id) WHERE o.country IS NOT NULL ${playsWhere('p')} GROUP BY 1)
-    SELECT name FROM f WHERE ${R.replace(/played_at/g, 'first_at')} ORDER BY first_at`);
+  const fresh = await query(`WITH f AS (SELECT o.country, MIN(p.played_at) AS first_at FROM plays_resolved p JOIN artist_origin o USING (artist_id) WHERE o.country IS NOT NULL ${playsWhere('p')} GROUP BY 1)
+    SELECT country FROM f WHERE ${R.replace(/played_at/g, 'first_at')} ORDER BY first_at`);
   const total = rows.reduce((s, r) => s + num(r.h), 0) || 1;
-  return { countries: rows.length, coverage: num(cov?.c), top: rows.slice(0, 5).map((r) => ({ country: String(r.country), name: String(r.name ?? r.country), hours: num(r.h), share: num(r.h) / total })), newCountries: fresh.map((r) => String(r.name)).slice(0, 6) };
+  return { countries: rows.length, coverage: num(cov?.c), top: rows.slice(0, 5).map((r) => ({ country: String(r.country), name: countryName(String(r.country), str(r.name)), hours: num(r.h), share: num(r.h) / total })),
+    all: rows.map((r) => ({ country: String(r.country), hours: num(r.h) })), newCountries: fresh.map((r) => countryName(String(r.country))).slice(0, 8), newCount: fresh.length };
 }
 
 async function periodScenes(R: string, W: string): Promise<PressingScenes> {
@@ -140,18 +149,79 @@ async function periodWeather(p: Period, W: string): Promise<PressingWeather | nu
   return { ...info, lift: w?.lift ?? 0, share: w?.share ?? 0, rainSong };
 }
 
+/** Lyric keywords ranked by how much more *this period* sang them than your all-time listening does — so the card
+ *  says what was particular to you, not "love · baby". Falls back to raw weight when the period is ~all of the record. */
 async function periodWords(W: string): Promise<PressingWords> {
-  const rows = await query(`WITH pl AS (SELECT track_id, COUNT(*) AS c FROM plays_resolved p ${W.replace(/played_at/g, 'p.played_at')} AND track_id IS NOT NULL GROUP BY 1)
-    SELECT k.term AS word, SUM(pl.c * LEAST(k.score, 8)) AS w, COUNT(DISTINCT k.track_id) AS t FROM track_lyric_keywords k JOIN pl USING (track_id)
-    WHERE k.rank <= 8 AND k.lang = 'en' AND length(k.term) >= 3 GROUP BY 1 HAVING t >= 2 ORDER BY w DESC LIMIT 12`);
+  const rows = await query(`
+    WITH pl AS (SELECT track_id, COUNT(*) AS c FROM plays_resolved p ${W.replace(/played_at/g, 'p.played_at')} AND track_id IS NOT NULL GROUP BY 1),
+         al AS (SELECT track_id, COUNT(*) AS c FROM plays_resolved p WHERE track_id IS NOT NULL ${playsWhere('p')} GROUP BY 1),
+         k AS (SELECT term, track_id, LEAST(score, 8) AS s FROM track_lyric_keywords WHERE rank <= 8 AND lang = 'en' AND length(term) >= 3),
+         wp AS (SELECT k.term, SUM(pl.c * k.s) AS w, COUNT(DISTINCT k.track_id) AS t FROM k JOIN pl USING (track_id) GROUP BY 1),
+         wa AS (SELECT k.term, SUM(al.c * k.s) AS w FROM k JOIN al USING (track_id) GROUP BY 1),
+         j AS (SELECT wp.term, wp.w, wp.t, (wp.w / SUM(wp.w) OVER ()) / NULLIF(wa.w / (SELECT SUM(w) FROM wa), 0) AS lift FROM wp JOIN wa USING (term))
+    SELECT term AS word, w, lift, t, (SELECT SUM(c) FROM pl) * 1.0 / (SELECT SUM(c) FROM al) AS frac FROM j WHERE t >= 2 ORDER BY w * ln(GREATEST(lift, 1.0001)) DESC LIMIT 40`);
+  const frac = num(rows[0]?.frac);
+  const distinctive = frac > 0 && frac < 0.8 && rows.some((r) => num(r.lift) > 1.3);
+  const list = distinctive ? rows.filter((r) => num(r.lift) > 1.1).slice(0, 12).map((r) => ({ text: String(r.word), weight: num(r.w) * Math.log(num(r.lift)) }))
+                           : [...rows].sort((a, b) => num(b.w) - num(a.w)).slice(0, 12).map((r) => ({ text: String(r.word), weight: num(r.w) }));
   const [n] = await query(`SELECT COUNT(DISTINCT k.track_id) AS n FROM track_lyric_keywords k WHERE k.track_id IN (SELECT track_id FROM plays_resolved p ${W.replace(/played_at/g, 'p.played_at')})`);
-  return { words: rows.map((r) => ({ text: String(r.word), weight: num(r.w) })), tracks: num(n?.n) };
+  return { words: list.sort((a, b) => b.weight - a.weight), tracks: num(n?.n), distinctive };
+}
+
+/** Earworms: songs you looped — days with 3+ plays of the same song, and the longest run of it back-to-back. */
+async function periodEarworms(W: string): Promise<Earworm[]> {
+  const rows = await query(`
+    WITH p AS (SELECT track_id, track_name, artist_name, played_at, CAST(played_at AS DATE) AS d,
+                      LAG(track_id) OVER (ORDER BY played_at) AS prev FROM plays_resolved ${W} AND track_id IS NOT NULL),
+         r AS (SELECT *, SUM(CASE WHEN prev IS DISTINCT FROM track_id THEN 1 ELSE 0 END) OVER (ORDER BY played_at) AS grp FROM p),
+         runs AS (SELECT track_id, grp, COUNT(*) AS n, MIN(d) AS d FROM r GROUP BY 1, 2),
+         best AS (SELECT track_id, arg_max(n, n) AS run, arg_max(d, n) AS run_d FROM runs GROUP BY 1),
+         days AS (SELECT track_id, d, COUNT(*) AS n FROM p GROUP BY 1, 2),
+         t AS (SELECT track_id, arg_max(track_name, played_at) AS t, arg_max(artist_name, played_at) AS a, COUNT(*) AS plays FROM p GROUP BY 1),
+         ld AS (SELECT track_id, COUNT(*) FILTER (WHERE n >= 3) AS loop_days FROM days GROUP BY 1)
+    SELECT t.t, t.a, t.plays, ld.loop_days, best.run, CAST(best.run_d AS VARCHAR) AS run_d FROM t JOIN ld USING (track_id) JOIN best USING (track_id)
+    WHERE ld.loop_days >= 1 OR best.run >= 3 ORDER BY ld.loop_days * 3 + best.run DESC, t.plays DESC LIMIT 5`);
+  return rows.map((r) => ({ track: String(r.t), artist: String(r.a ?? ''), plays: num(r.plays), loopDays: num(r.loop_days), bestRun: num(r.run), bestRunDay: str(r.run_d) }));
+}
+
+/** The longest run of consecutive listening days, the biggest single day, and the longest session. */
+async function periodStreak(W: string): Promise<PressingStreak> {
+  const [r] = await query(`
+    WITH d AS (SELECT DISTINCT CAST(played_at AS DATE) AS d FROM plays_resolved ${W}),
+         g AS (SELECT d, d - CAST(ROW_NUMBER() OVER (ORDER BY d) AS INTEGER) AS k FROM d),
+         s AS (SELECT MIN(d) AS a, MAX(d) AS b, COUNT(*) AS n FROM g GROUP BY k ORDER BY n DESC, b DESC LIMIT 1)
+    SELECT n, CAST(a AS VARCHAR) AS a, CAST(b AS VARCHAR) AS b FROM s`);
+  const [big] = await query(`WITH x AS (SELECT CAST(played_at AS DATE) AS d, artist_name, ms_played FROM plays_resolved ${W})
+    SELECT CAST(d AS VARCHAR) AS d, SUM(ms_played)/3600000.0 AS h, (SELECT arg_max(artist_name, ms) FROM (SELECT artist_name, SUM(ms_played) AS ms FROM x x2 WHERE x2.d = x.d GROUP BY 1)) AS a
+    FROM x GROUP BY d ORDER BY h DESC LIMIT 1`);
+  const from = W.match(/DATE '([\d-]+)'/g) ?? [];
+  const [ls] = await query(`SELECT CAST(CAST(start_at AS DATE) AS VARCHAR) AS d, date_diff('minute', start_at, end_at) AS m, track_count AS n FROM sessions
+    WHERE start_at >= ${from[0] ?? "DATE '1900-01-01'"} AND start_at < ${from[1] ?? "DATE '2999-01-01'"} ORDER BY date_diff('second', start_at, end_at) DESC LIMIT 1`);
+  return { days: num(r?.n), from: String(r?.a ?? ''), to: String(r?.b ?? ''), bigDay: big ? { day: String(big.d), hours: num(big.h), artist: str(big.a) } : null,
+           longestSession: ls ? { day: String(ls.d), minutes: num(ls.m), tracks: num(ls.n) } : null };
+}
+
+/** Top artist and song per meteorological season (Dec–Feb winter…), northern hemisphere. */
+async function periodSeasons(p: Period, W: string): Promise<Season[]> {
+  void p;
+  const rows = await query(`
+    WITH x AS (SELECT CASE WHEN month(played_at) IN (12, 1, 2) THEN 'Winter' WHEN month(played_at) IN (3, 4, 5) THEN 'Spring' WHEN month(played_at) IN (6, 7, 8) THEN 'Summer' ELSE 'Autumn' END AS s,
+                      artist_id, artist_name, track_id, track_name, ms_played FROM plays_resolved ${W}),
+         a AS (SELECT s, artist_id, arg_max(artist_name, ms_played) AS n, SUM(ms_played) AS ms FROM x WHERE artist_id IS NOT NULL GROUP BY 1, 2),
+         t AS (SELECT s, track_id, arg_max(track_name, ms_played) AS n, arg_max(artist_name, ms_played) AS an, COUNT(*) AS c FROM x WHERE track_id IS NOT NULL GROUP BY 1, 2),
+         h AS (SELECT s, SUM(ms_played)/3600000.0 AS h FROM x GROUP BY 1)
+    SELECT h.s, h.h, (SELECT arg_max(n, ms) FROM a WHERE a.s = h.s) AS artist, (SELECT arg_max(n, c) FROM t WHERE t.s = h.s) AS track, (SELECT arg_max(an, c) FROM t WHERE t.s = h.s) AS ta FROM h`);
+  const order = ['Winter', 'Spring', 'Summer', 'Autumn'] as const;
+  return order.map((name) => { const r = rows.find((x) => x.s === name); return { name, hours: num(r?.h), artist: str(r?.artist), track: str(r?.track), trackArtist: str(r?.ta) }; });
 }
 
 /** obscurity = 1 − log10(listeners+1)/7, so it inverts cleanly into "the listener count of your average artist". */
 export const listenersAt = (obscurity: number) => Math.round(10 ** ((1 - obscurity) * 7));
 export const fmtListeners = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
-const DEPTH_T = 0.25; // ≈ 180k Last.fm listeners
+const DEPTH_T = 0.2; // ≈ 400k Last.fm listeners — most real records sit between 100k and 1M
+
+// Retuned on real records (v2.1): fixed cutoffs from the demo made nearly everyone L·S·W·M.
+const LATE_T = 0.1, LOYAL_T = 0.15, ALBUM_T = 0.15;
 
 // ── The matrix code ───────────────────────────────────────────────────────────────────────────────
 // Four axes, each a real number against a stated threshold. 16 types; the receipts print on the card.
@@ -176,17 +246,17 @@ export const MATRIX_NAMES: Record<string, [string, string]> = {
 
 export function matrixFor({ review, depth, topShare, attention }: { review: Pick<YearReview, 'lateShare' | 'newArtists' | 'artists'>; depth: Pick<PressingDepth, 'avg' | 'coverage'> | null; topShare: number; attention: Pick<PressingAttention, 'albumShare'> | null }): Matrix {
   const pct = (x: number) => `${Math.round(x * 100)}%`;
-  const time: MatrixAxis = { id: 'time', letter: review.lateShare >= 0.12 ? 'N' : 'L', word: review.lateShare >= 0.12 ? 'Nocturnal' : 'Daylight', other: review.lateShare >= 0.12 ? 'Daylight' : 'Nocturnal', value: review.lateShare, threshold: 0.12, receipt: `${pct(review.lateShare)} of plays between 11 PM and 4 AM (threshold 12%)` };
+  const time: MatrixAxis = { id: 'time', letter: review.lateShare >= LATE_T ? 'N' : 'L', word: review.lateShare >= LATE_T ? 'Nocturnal' : 'Daylight', other: review.lateShare >= LATE_T ? 'Daylight' : 'Nocturnal', value: review.lateShare, threshold: LATE_T, receipt: `${pct(review.lateShare)} of plays between 11 PM and 4 AM (threshold ${pct(LATE_T)})` };
   const haveDepth = !!depth && depth.coverage >= 0.2;
   const newRate = review.artists ? review.newArtists / review.artists : 0;
   const deep = haveDepth ? depth!.avg >= DEPTH_T : newRate >= 0.35;
   const depthAx: MatrixAxis = haveDepth
     ? { id: 'depth', letter: deep ? 'D' : 'S', word: deep ? 'Deep' : 'Surface', other: deep ? 'Surface' : 'Deep', value: depth!.avg, threshold: DEPTH_T, receipt: `your average artist ≈ ${fmtListeners(listenersAt(depth!.avg))} listeners (threshold ${fmtListeners(listenersAt(DEPTH_T))})` }
     : { id: 'depth', letter: deep ? 'D' : 'S', word: deep ? 'Deep' : 'Surface', other: deep ? 'Surface' : 'Deep', value: newRate, threshold: 0.35, receipt: `${pct(newRate)} of artists new to you (threshold 35% — no popularity data yet)` };
-  const loyal = topShare >= 0.35;
-  const loyalty: MatrixAxis = { id: 'loyalty', letter: loyal ? 'F' : 'W', word: loyal ? 'Faithful' : 'Wandering', other: loyal ? 'Wandering' : 'Faithful', value: topShare, threshold: 0.35, receipt: `top 5 artists = ${pct(topShare)} of hours (threshold 35%)` };
+  const loyal = topShare >= LOYAL_T;
+  const loyalty: MatrixAxis = { id: 'loyalty', letter: loyal ? 'F' : 'W', word: loyal ? 'Faithful' : 'Wandering', other: loyal ? 'Wandering' : 'Faithful', value: topShare, threshold: LOYAL_T, receipt: `top 5 artists = ${pct(topShare)} of hours (threshold ${pct(LOYAL_T)})` };
   const al = attention?.albumShare ?? 0;
-  const form: MatrixAxis = { id: 'form', letter: al >= 0.2 ? 'A' : 'M', word: al >= 0.2 ? 'Album' : 'Mixtape', other: al >= 0.2 ? 'Mixtape' : 'Album', value: al, threshold: 0.2, receipt: `${pct(al)} of sessions were album rides or deep dives (threshold 20%)` };
+  const form: MatrixAxis = { id: 'form', letter: al >= ALBUM_T ? 'A' : 'M', word: al >= ALBUM_T ? 'Album' : 'Mixtape', other: al >= ALBUM_T ? 'Mixtape' : 'Album', value: al, threshold: ALBUM_T, receipt: `${pct(al)} of sessions were album rides or deep dives (threshold ${pct(ALBUM_T)})` };
   const axes = [time, depthAx, loyalty, form];
   const code = axes.map((a) => a.letter).join('');
   const [name, line] = MATRIX_NAMES[code] ?? ['The Listener', ''];
