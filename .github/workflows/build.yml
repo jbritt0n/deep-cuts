@@ -23,7 +23,9 @@ jobs:
         with: { node-version: 20, cache: npm }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip install duckdb pytz
+      # Pinned to the engine the app ships (Rust crate 1.10505 = DuckDB 1.5.5, @duckdb/node-api 1.5.5-r.4).
+      # DuckDB 2.x removed the `x -> ...` lambda arrow the SQL pipeline uses.
+      - run: pip install "duckdb==1.5.5" pytz
       - run: npm ci --no-audit --no-fund
       - name: Typecheck
         run: npx tsc --noEmit
