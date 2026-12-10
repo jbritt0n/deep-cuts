@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { periodCustom, periodForMonth, periodForWeek, periodForYear, periodLastDays, type Period } from '@/lib/insightQueries';
 import { pressing } from '@/lib/pressingQueries';
-import { buildCards, buildSquares, cardFileName, ensureFonts, loadArt, renderCard, type CardSpec } from '@/lib/pressingCards';
+import { buildCards, buildSquares, cardFileName, customSleeve, ensureFonts, loadArt, renderCard, sleeveClaims, type CardSpec, type SleeveChoice } from '@/lib/pressingCards';
 import { pressingHtml, type EmbeddedCard } from '@/lib/pressingHtml';
-import { duet, duetCard, friendCardFrom, parseFriendCard, type FriendCard } from '@/lib/pressingFriend';
+import { duet, duetCard, friendCardFrom, parseFriendCard, parseSwap, swapCard, swapFile, type FriendCard, type SwapFile, type SwapPick } from '@/lib/pressingFriend';
+import { matchSwap } from '@/lib/pressingSwap';
 import { recordStory, videoMime } from '@/lib/pressingVideo';
 import { useAsync, useFilter } from '@/lib/hooks';
 import { fmtInt } from '@/lib/format';
@@ -15,7 +16,7 @@ import { inTauri, invoke } from '@/lib/bridge';
 type Rendered = { spec: CardSpec; url: string; file: string };
 type Layout = { order: string[]; hidden: string[]; shown?: string[] };
 const DUR = 6500;
-const LS = { layout: 'pressing.layout', cutoffs: 'pressing.cutoffs', who: 'pressing.who', friend: 'pressing.friend' };
+const LS = { layout: 'pressing.layout', cutoffs: 'pressing.cutoffs', who: 'pressing.who', friend: 'pressing.friend', sleeve: 'pressing.sleeve', swap: 'pressing.swap' };
 const ls = { get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* storage off */ } } };
 const dataToB64 = (url: string) => url.split(',')[1];
 const blobToB64 = (b: Blob) => new Promise<string>((r) => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(b); });
@@ -53,6 +54,14 @@ export function PressingPage() {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
+  const [flip, setFlip] = useState(false);
+  const [aftPick, setAftPick] = useState(0);
+  const [sleeveCh, setSleeveCh] = useState<SleeveChoice | null>(() => { try { return JSON.parse(ls.get(LS.sleeve) ?? 'null'); } catch { return null; } });
+  const [mySleeve, setMySleeve] = useState<Rendered | null>(null);
+  const [picks, setPicks] = useState<SwapPick[]>([]);
+  const [swapIn, setSwapIn] = useState<SwapFile | null>(() => { try { const t = ls.get(LS.swap); return t ? parseSwap(t) : null; } catch { return null; } });
+  const [swapR, setSwapR] = useState<Rendered | null>(null);
+  const swapInput = useRef<HTMLInputElement>(null);
   const bar = useRef<HTMLSpanElement>(null);
   const fileIn = useRef<HTMLInputElement>(null);
 
@@ -60,11 +69,31 @@ export function PressingPage() {
     if (!p) return; let alive = true; setCards(null); setI(0);
     (async () => {
       await ensureFonts(); const art = await loadArt(p);
-      const out = buildCards(p).map((spec, k) => { const c = renderCard(spec, art); return { spec, url: c.toDataURL('image/png'), file: cardFileName(p, spec, k) }; });
+      const out = buildCards(p, { afternoon: aftPick }).map((spec, k) => { const c = renderCard(spec, art); return { spec, url: c.toDataURL('image/png'), file: cardFileName(p, spec, k) }; });
       if (alive) setCards(out);
     })();
     return () => { alive = false; };
+  }, [p, aftPick]);
+
+  // songs you can pin to your sleeve or send in a swap
+  const candidates = useMemo(() => {
+    if (!p) return [];
+    const seen = new Set<string>(); const out: { trackId: string; track: string; artist: string }[] = [];
+    for (const t of [...(p.playlists.earworms ?? []), ...p.review.topTracks, ...(p.playlists.other98 ?? []), ...(p.playlists.deepest ?? [])]) if (!seen.has(t.trackId)) { seen.add(t.trackId); out.push({ trackId: t.trackId, track: t.track, artist: t.artist }); }
+    return out.slice(0, 60);
   }, [p]);
+  useEffect(() => { if (candidates.length && !picks.length) { const o = p?.playlists.other98 ?? []; const base = (o.length >= 3 ? o : candidates).slice(0, 3); setPicks(base.map((t) => ({ trackId: t.trackId, track: t.track, artist: t.artist, note: '' }))); } }, [candidates, picks.length, p]);
+  useEffect(() => {
+    if (!p || !sleeveCh) { setMySleeve(null); return; }
+    void ensureFonts().then(() => { const spec = customSleeve(p, sleeveCh, candidates); setMySleeve({ spec, url: renderCard(spec, new Map()).toDataURL('image/png'), file: `deep-cuts-pressing-${slug(p.review.label)}-my-sleeve.png` }); });
+  }, [p, sleeveCh, candidates]);
+  useEffect(() => {
+    if (!swapIn) { setSwapR(null); return; }
+    let alive = true;
+    void matchSwap(swapIn).then((m) => { if (!alive) return; const spec = swapCard(swapIn, m); setSwapR({ spec, url: renderCard(spec, new Map()).toDataURL('image/png'), file: `deep-cuts-swap-from-${slug(swapIn.who)}.png` }); setSwapMatches(m); });
+    return () => { alive = false; };
+  }, [swapIn]);
+  const [swapMatches, setSwapMatches] = useState<Awaited<ReturnType<typeof matchSwap>>>([]);
 
   // the duet card, whenever a friend's code is loaded
   useEffect(() => {
@@ -76,9 +105,10 @@ export function PressingPage() {
   // story order: your saved layout; cards it doesn't know keep their built position; optional cards start hidden
   const all = useMemo(() => {
     const base = (cards ?? []).filter((c) => c.spec.side !== 'S');
-    if (duetR) { const at = base.findIndex((c) => c.spec.id === 'matrix'); base.splice(at >= 0 ? at + 1 : base.length, 0, duetR); }
+    const extra = [duetR, swapR].filter(Boolean) as Rendered[];
+    if (extra.length) { const at = base.findIndex((c) => c.spec.id === 'matrix'); base.splice(at >= 0 ? at + 1 : base.length, 0, ...extra); }
     return base;
-  }, [cards, duetR]);
+  }, [cards, duetR, swapR]);
   const ordered = useMemo(() => {
     if (!layout) return all;
     const pos = new Map(layout.order.map((id, k) => [id, k]));
@@ -86,7 +116,7 @@ export function PressingPage() {
   }, [all, layout]);
   const isHidden = useCallback((c: Rendered) => (c.spec.optional ? !(layout?.shown ?? []).includes(c.spec.id) : (layout?.hidden ?? []).includes(c.spec.id)), [layout]);
   const story = ordered.filter((c) => !isHidden(c));
-  const sleeve = cards?.find((c) => c.spec.side === 'S');
+  const sleeve = mySleeve ?? cards?.find((c) => c.spec.side === 'S');
   const go = useCallback((n: number) => setI(Math.max(0, Math.min(story.length - 1, n))), [story.length]);
   const saveLayout = (l: Layout) => { setLayout(l); ls.set(LS.layout, JSON.stringify(l)); };
   const move = (id: string, d: -1 | 1) => { const ids = ordered.map((c) => c.spec.id); const k = ids.indexOf(id); const j = k + d; if (j < 0 || j >= ids.length) return; [ids[k], ids[j]] = [ids[j], ids[k]]; saveLayout({ order: ids, hidden: layout?.hidden ?? [], shown: layout?.shown ?? [] }); };
@@ -98,12 +128,12 @@ export function PressingPage() {
 
   useEffect(() => { if (i >= story.length && story.length) setI(story.length - 1); }, [i, story.length]);
   useEffect(() => {
-    if (!story.length || paused || picker) return; let raf = 0; const t0 = performance.now();
+    if (!story.length || paused || picker || flip) return; let raf = 0; const t0 = performance.now();
     const tick = (now: number) => { const f = (now - t0) / DUR; if (bar.current) bar.current.style.width = `${Math.min(1, f) * 100}%`; if (f >= 1) { if (i < story.length - 1) setI(i + 1); return; } raf = requestAnimationFrame(tick); };
     raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf);
-  }, [i, paused, picker, story.length]);
+  }, [i, paused, picker, flip, story.length]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) return; if (e.key === 'ArrowRight') go(i + 1); if (e.key === 'ArrowLeft') go(i - 1); };
+    const onKey = (e: KeyboardEvent) => { if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) return; if (e.key === 'ArrowRight') { setFlip(false); go(i + 1); } if (e.key === 'ArrowLeft') { setFlip(false); go(i - 1); } if (e.key === 'r') setFlip((v) => !v); };
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey);
   }, [go, i]);
 
@@ -128,7 +158,7 @@ export function PressingPage() {
     const embedded: EmbeddedCard[] = await Promise.all(list.map(async (c) => {
       const img = new Image(); img.src = c.url; await img.decode();
       const cv = document.createElement('canvas'); cv.width = c.spec.w; cv.height = c.spec.h; cv.getContext('2d')!.drawImage(img, 0, 0);
-      return { id: c.spec.id, title: c.spec.title, side: c.spec.side, file: c.file, dataUrl: cv.toDataURL('image/jpeg', 0.8), w: c.spec.w, h: c.spec.h };
+      return { id: c.spec.id, title: c.spec.title, side: c.spec.side, file: c.file, dataUrl: cv.toDataURL('image/jpeg', 0.8), w: c.spec.w, h: c.spec.h, receipt: c.spec.receipt };
     }));
     const path = await saveFile(`deep-cuts-the-pressing-${slug(p.review.label)}.html`, { text: pressingHtml(p, embedded) }, 'html');
     return path ? `Saved ${path} — opens offline in any browser, on any phone.` : null;
@@ -148,6 +178,17 @@ export function PressingPage() {
     if (!f) return;
     try { const t = await f.text(); const fc = parseFriendCard(t); setFriend(fc); ls.set(LS.friend, t); setNote(`Loaded ${fc.who}’s code (${fc.code}). Your duet card is right after your matrix code.`); } catch (e) { setNote(String((e as Error).message)); }
   };
+
+  const exportSwap = () => run('swap', async () => {
+    if (!p) return null; ls.set(LS.who, who);
+    const path = await saveFile(`${slug(who || 'my')}-three-records.json`, { text: JSON.stringify(swapFile(who, p.review.label, picks), null, 1) }, 'json');
+    return path ? `Saved ${path} — your friend imports it under “Three-record swap”.` : null;
+  });
+  const importSwap = async (f: File | undefined) => {
+    if (!f) return;
+    try { const t = await f.text(); const sw = parseSwap(t); setSwapIn(sw); ls.set(LS.swap, t); setNote(`Loaded three records from ${sw.who} — checked against your whole archive. Their card follows your matrix code.`); } catch (e) { setNote(String((e as Error).message)); }
+  };
+  const setSleeve = (c: SleeveChoice | null) => { setSleeveCh(c); ls.set(LS.sleeve, JSON.stringify(c)); };
 
   if (error) return <ErrorBox message={error} />;
   const pill = (active: boolean) => `num rounded-full px-3 py-1.5 text-xs ${active ? 'bg-amber text-ink' : 'border border-line text-dust hover:text-cream'}`;
@@ -186,10 +227,24 @@ export function PressingPage() {
               </div>
               <button aria-label="Previous card" onClick={() => go(i - 1)} className="absolute inset-y-0 left-0 w-1/3" />
               <button aria-label="Next card" onClick={() => go(i + 1)} className="absolute inset-y-0 right-0 w-2/3" />
-              {paused && <span className="pointer-events-none absolute bottom-3 left-3 rounded-full bg-ink/70 px-2 py-0.5 text-[10px] text-dust">paused</span>}
+              {paused && !flip && <span className="pointer-events-none absolute bottom-3 left-3 rounded-full bg-ink/70 px-2 py-0.5 text-[10px] text-dust">paused</span>}
+              {flip && cur && (
+                <div className="absolute inset-0 z-10 overflow-auto p-6 text-left" style={{ background: "rgba(12,11,16,0.97)" }} onClick={() => setFlip(false)}>
+                  <p className="num text-[11px] uppercase tracking-wider text-amber">The receipt · {cur.spec.title}</p>
+                  {cur.spec.receipt ? <>
+                    <ul className="mt-4 space-y-2">{cur.spec.receipt.numbers.map((x) => <li key={x} className="font-display text-2xl text-cream">{x}</li>)}</ul>
+                    <p className="mt-5 text-sm leading-relaxed text-dust">{cur.spec.receipt.rule}</p>
+                  </> : <p className="mt-4 text-sm text-dust">This card is the numbers on its face — nothing hidden behind it.</p>}
+                  <p className="mt-6 text-[11px] text-dust/70">tap to flip back · R</p>
+                </div>)}
             </div>
             <div className="mx-auto mt-3 flex max-w-[420px] flex-wrap items-center justify-center gap-2">
               {cur && <button onClick={() => savePng(cur)} className="rounded-full bg-amber px-4 py-2 text-sm font-medium text-ink">Save this card</button>}
+              {cur && <button onClick={() => setFlip((v) => !v)} className={btn} title="Show what this card is based on (R)">{flip ? 'Card' : 'Receipt'}</button>}
+              {cur?.spec.id === 'afternoon' && p.afternoons.length > 1 && (
+                <select value={aftPick} onChange={(e) => setAftPick(Number(e.target.value))} className="rounded-full border border-line bg-ink px-3 py-2 text-sm text-dust" aria-label="Which afternoon">
+                  {p.afternoons.map((a, k) => <option key={k} value={k}>{new Date(a.day + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} {a.start} · {a.tracks.length} songs</option>)}
+                </select>)}
               {curPl && curPl.length > 0 && <MakePlaylistButton name={`${cur!.spec.title} · The Pressing ${p.review.label}`} tracks={curPl} kind="insight" description={`From The Pressing (${p.review.label}) — the “${cur!.spec.title}” card. Made with Deep Cuts.`} note={`pressing-card:${cur!.spec.id}:${p.review.period.from}`} label="Playlist from this card" />}
             </div>
           </div>
@@ -240,6 +295,48 @@ export function PressingPage() {
                 <button onClick={() => fileIn.current?.click()} className={btn}>Import a friend’s code</button>
                 {friend && <button onClick={() => { setFriend(null); ls.set(LS.friend, ''); }} className="text-xs text-dust hover:text-cream">Remove {friend.who}</button>}
                 <input ref={fileIn} type="file" accept=".json,application/json" className="hidden" onChange={(e) => { void importCode(e.target.files?.[0]); e.target.value = ''; }} />
+              </div>
+            </div>
+
+            <div className="mt-5 rounded-2xl border border-line p-4">
+              <p className="text-sm text-cream">Cut your own sleeve</p>
+              <p className="mt-1 text-xs text-dust">Pick the one sentence that was your year, a song, and a note in your own words. It replaces the default sleeve everywhere.</p>
+              <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_auto]">
+                <div className="grid gap-2">
+                  <select value={sleeveCh?.claim ?? ''} onChange={(e) => setSleeve(e.target.value ? { claim: e.target.value, trackId: sleeveCh?.trackId ?? candidates[0]?.trackId ?? null, note: sleeveCh?.note ?? '' } : null)} className="rounded-lg border border-line bg-ink px-3 py-2 text-sm text-cream" aria-label="Claim">
+                    <option value="">Default sleeve</option>
+                    {sleeveClaims(p).map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                  {sleeveCh && <>
+                    <select value={sleeveCh.trackId ?? ''} onChange={(e) => setSleeve({ ...sleeveCh, trackId: e.target.value || null })} className="rounded-lg border border-line bg-ink px-3 py-2 text-sm text-cream" aria-label="Song">
+                      <option value="">No song</option>
+                      {candidates.map((t) => <option key={t.trackId} value={t.trackId}>{t.track} — {t.artist}</option>)}
+                    </select>
+                    <textarea value={sleeveCh.note} maxLength={140} onChange={(e) => setSleeve({ ...sleeveCh, note: e.target.value })} placeholder="A line in your own words, e.g. “I kept coming back to this bassline.”" className="h-16 rounded-lg border border-line bg-transparent px-3 py-2 text-sm text-cream placeholder:text-dust/60" />
+                  </>}
+                </div>
+                {mySleeve && <button onClick={() => savePng(mySleeve)} title="Save my sleeve" className="w-28 overflow-hidden rounded-lg border border-amber"><img src={mySleeve.url} alt="My sleeve preview" className="block w-full" /></button>}
+              </div>
+            </div>
+
+            <div className="mt-5 rounded-2xl border border-line p-4">
+              <p className="text-sm text-cream">Three-record swap</p>
+              <p className="mt-1 text-xs text-dust">Send three songs with a “play this if…” line. Their Deep Cuts checks each one against their whole archive — no accounts, no libraries exchanged.</p>
+              <div className="mt-3 grid gap-2">
+                {picks.map((pk, k) => (
+                  <div key={k} className="grid gap-2 sm:grid-cols-[1fr_1fr]">
+                    <select value={pk.trackId ?? ''} onChange={(e) => { const t = candidates.find((x) => x.trackId === e.target.value); if (t) setPicks(picks.map((x, j) => (j === k ? { ...x, trackId: t.trackId, track: t.track, artist: t.artist } : x))); }} className="rounded-lg border border-line bg-ink px-3 py-2 text-sm text-cream" aria-label={`Pick ${k + 1}`}>
+                      {candidates.map((t) => <option key={t.trackId} value={t.trackId}>{t.track} — {t.artist}</option>)}
+                    </select>
+                    <input value={pk.note} maxLength={140} onChange={(e) => setPicks(picks.map((x, j) => (j === k ? { ...x, note: e.target.value } : x)))} placeholder="Play this if…" className="rounded-lg border border-line bg-transparent px-3 py-2 text-sm text-cream placeholder:text-dust/60" />
+                  </div>))}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button onClick={exportSwap} className={btn}>Export my three</button>
+                <button onClick={() => swapInput.current?.click()} className={btn}>Import a friend’s three</button>
+                {swapIn && <button onClick={() => { setSwapIn(null); ls.set(LS.swap, ''); }} className="text-xs text-dust hover:text-cream">Remove {swapIn.who}’s</button>}
+                {swapMatches.filter((m) => m.trackId).length > 0 && <MakePlaylistButton name={`Three from ${swapIn?.who}`} tracks={swapMatches.filter((m) => m.trackId).map((m) => ({ trackId: m.trackId!, track: m.track, artistId: null, artist: m.artist, plays: 0, hours: 0, skipRate: 0 }))} kind="insight" description={`A three-record swap from ${swapIn?.who}. Made with Deep Cuts.`} label="Playlist of their three" />}
+                <input ref={swapInput} type="file" accept=".json,application/json" className="hidden" onChange={(e) => { void importSwap(e.target.files?.[0]); e.target.value = ''; }} />
               </div>
             </div>
 

@@ -7,12 +7,14 @@
 import { C } from './theme';
 import { SHAPE_LABELS, fmtHours, fmtInt } from './format';
 import { fmtListeners, listenersAt, type Pressing } from './pressingQueries';
+import type { Afternoon } from './pressingStories';
 import world from '@/assets/world-110m.json';
 
 const WORLD = world as { width: number; height: number; sphere: string; paths: Record<string, string> };
 
-/** playlist: key into Pressing.playlists; optional: hidden until picked (e.g. the roast). */
-export type CardSpec = { id: string; side: 'A' | 'B' | 'R' | 'S' | 'D' | 'Q'; title: string; w: number; h: number; playlist?: string; optional?: boolean; draw: (g: CanvasRenderingContext2D, art: ArtMap) => void };
+/** playlist: key into Pressing.playlists; optional: hidden until picked (e.g. the roast); receipt: the evidence behind the headline. */
+export type CardReceipt = { rule: string; numbers: string[] };
+export type CardSpec = { id: string; receipt?: CardReceipt; side: 'A' | 'B' | 'R' | 'S' | 'D' | 'Q'; title: string; w: number; h: number; playlist?: string; optional?: boolean; draw: (g: CanvasRenderingContext2D, art: ArtMap) => void };
 type ArtMap = Map<string, HTMLImageElement>;
 
 const SERIF = 'Fraunces, Georgia, serif', SANS = 'Outfit, system-ui, sans-serif', MONO = '"IBM Plex Mono", ui-monospace, monospace';
@@ -93,8 +95,10 @@ function art(g: CanvasRenderingContext2D, img: HTMLImageElement | undefined, x: 
   g.restore(); g.strokeStyle = C.line; g.lineWidth = 2; rr(g, x, y, s, s, 18); g.stroke();
 }
 
+const f_receipt = (p: Pressing): CardReceipt | undefined => p.forgotten?.receipt;
+
 // ── the cards ─────────────────────────────────────────────────────────────────────────────────────
-export function buildCards(p: Pressing): CardSpec[] {
+export function buildCards(p: Pressing, opts: { afternoon?: number } = {}): CardSpec[] {
   const y = p.review, cards: CardSpec[] = [];
   // each card's number on its side (A1, A2… B1…), captured when it is added and read while it draws
   let cur = '1'; const count = { A: 0, B: 0 };
@@ -113,6 +117,29 @@ export function buildCards(p: Pressing): CardSpec[] {
     text(g, `${fmtInt(y.newArtists)} artist${y.newArtists === 1 ? '' : 's'} you'd never played before`, M, 1600, 34, SANS, C.amber, { weight: 300 });
     text(g, 'tap to drop the needle →', M, 1700, 28, MONO, C.dust);
   });
+
+
+  // Half the record — the long tail in one number
+  if (p.half) A('half', 'Half the record', (g) => {
+    const h = p.half!;
+    frame(g, p, 'A', n(), 'It took');
+    text(g, fmtInt(h.n), M, 470, 260, SERIF, C.cream);
+    font(g, 260, SERIF); const wN = g.measureText(fmtInt(h.n)).width;
+    text(g, h.n === 1 ? 'artist' : 'artists', M + wN + 30, 470, 64, SERIF, C.amber);
+    text(g, `to fill half your listening — out of ${fmtInt(h.artists)}`, M, 545, 36, SANS, C.dust, { weight: 300, max: W - 2 * M });
+    // the cumulative groove: rank → share of hours, the halfway line, where it crosses
+    const x0 = M, x1 = W - M, y0 = 1250, y1 = 650; const X = (k: number) => x0 + (x1 - x0) * (k / 59), Y = (v: number) => y0 - (y0 - y1) * v;
+    g.strokeStyle = C.line; g.lineWidth = 2; g.strokeRect(x0, y1, x1 - x0, y0 - y1);
+    g.setLineDash([8, 10]); g.strokeStyle = alpha(C.cream, 0.4); g.beginPath(); g.moveTo(x0, Y(0.5)); g.lineTo(x1, Y(0.5)); g.stroke(); g.setLineDash([]);
+    g.beginPath(); g.moveTo(x0, y0); h.curve.forEach((v, k) => g.lineTo(X(k), Y(v))); g.lineTo(x1, y0); g.closePath(); g.fillStyle = alpha(C.amber, 0.18); g.fill();
+    g.beginPath(); h.curve.forEach((v, k) => (k ? g.lineTo(X(k), Y(v)) : g.moveTo(X(k), Y(v)))); g.strokeStyle = C.amber; g.lineWidth = 6; g.stroke();
+    const kx = h.curve.findIndex((v) => v >= 0.5); if (kx >= 0) { g.beginPath(); g.arc(X(kx), Y(h.curve[kx]), 16, 0, Math.PI * 2); g.fillStyle = C.cream; g.fill(); }
+    text(g, '50% of hours', x1 - 10, Y(0.5) - 14, 24, MONO, C.dust, { align: 'right' });
+    text(g, 'artists, most-played first →', x0, y0 + 46, 24, MONO, C.dust);
+    let yy = 1380;
+    const row = (k: string, v: string) => { text(g, k, M, yy, 24, MONO, C.dust); text(g, v, M + 330, yy, 40, SERIF, C.cream, { max: W - 2 * M - 330 }); yy += 80; };
+    row('#1', h.first); if (h.tenth) row('#10', h.tenth); row(`#${fmtInt(h.n)} — HALFWAY`, h.crosser);
+  }, { receipt: p.half.receipt });
 
   // A2 — headliner (or, when nobody dominated, the ensemble cast)
   const topArtistShare = y.topArtists[0] ? y.topArtists[0].hours / Math.max(1, y.hours) : 0;
@@ -168,6 +195,42 @@ export function buildCards(p: Pressing): CardSpec[] {
     ranked(g, p.earworms.slice(1, 5).map((w) => ({ label: w.track, sub: w.artist, value: `${w.loopDays}d · ${w.bestRun}×` })), yy + 20, 118, 44);
   });
 
+
+  // Returning cast — the quiet regulars
+  if (p.cast) A('cast', 'Returning cast', (g) => {
+    const c = p.cast!;
+    frame(g, p, 'A', n(), 'Your returning cast');
+    text(g, 'Never top 10.', M, 330, 80, SERIF, C.dust); text(g, 'Always around.', M, 430, 80, SERIF, C.cream);
+    let yy = 560;
+    c.members.forEach((m, i) => {
+      text(g, m.artist, M, yy + 90, 76, SERIF, [C.amber, C.moss, C.coral][i % 3], { max: W - 2 * M });
+      // month dots
+      for (let k = 0; k < c.monthsListened; k++) { g.beginPath(); g.arc(M + 16 + k * 44, yy + 150, 13, 0, Math.PI * 2); g.fillStyle = k < m.months ? [C.amber, C.moss, C.coral][i % 3] : alpha(C.cream, 0.1); g.fill(); }
+      text(g, `in ${m.months} of the ${c.monthsListened} months you listened · only ${fmtHours(m.hours)}`, M, yy + 215, 28, MONO, C.dust, { max: W - 2 * M });
+      yy += 340;
+    });
+  }, { receipt: p.cast.receipt });
+
+  // One afternoon — a discovery run replayed in order
+  const aft: Afternoon | undefined = p.afternoons[Math.min(opts.afternoon ?? 0, p.afternoons.length - 1)];
+  if (aft && aft.tracks.length >= 6) A('afternoon', 'One afternoon', (g) => {
+    const when = new Date(aft.day + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+    frame(g, p, 'A', n(), `${when}, ${aft.start}`);
+    text(g, `One sitting, ${aft.tracks.length} songs`, M, 340, 72, SERIF, C.cream, { max: W - 2 * M });
+    text(g, `${aft.newArtists} artist${aft.newArtists === 1 ? '' : 's'} you'd never played before · ${Math.round(aft.minutes)} minutes`, M, 400, 32, SANS, C.amber, { weight: 300, max: W - 2 * M });
+    // six stops: first, four evenly through, last
+    const k = aft.tracks.length - 1; const idx = [...new Set([0, Math.round(k * 0.2), Math.round(k * 0.4), Math.round(k * 0.6), Math.round(k * 0.8), k])];
+    let yy = 500; g.strokeStyle = C.line; g.lineWidth = 4; g.beginPath(); g.moveTo(M + 20, 540); g.lineTo(M + 20, 500 + (idx.length - 1) * 200 + 40); g.stroke();
+    idx.forEach((j) => {
+      const t = aft.tracks[j];
+      g.beginPath(); g.arc(M + 20, yy + 40, 16, 0, Math.PI * 2); g.fillStyle = t.isNew ? C.moss : C.dust; g.fill();
+      text(g, `${t.at}${t.isNew ? ' · NEW TO YOU' : ''}${j === 0 ? ' · FIRST' : j === k ? ' · LAST' : ` · #${j + 1}`}`, M + 70, yy + 30, 24, MONO, t.isNew ? C.moss : C.dust);
+      text(g, t.track, M + 70, yy + 95, 52, SERIF, C.cream, { max: W - 2 * M - 70 });
+      text(g, t.artist, M + 70, yy + 140, 30, SANS, C.dust, { weight: 300, max: W - 2 * M - 70 });
+      yy += 200;
+    });
+  }, { receipt: { rule: 'A discovery run (mostly new-to-you tracks, few skips) from this period, picked by size × novelty; shown in the order it played. Order shows what came next — not what led you there.', numbers: [`${aft.tracks.length} tracks`, `${aft.newArtists} new artists`, `${Math.round(aft.minutes)} min`] } });
+
   // A4 — record of the year
   if (y.topAlbums.length) A('record', 'Record of the year', (g, artMap) => {
     frame(g, p, 'A', n(), /^\d{4}$/.test(y.label) ? 'Record of the year' : 'Record of the period');
@@ -180,7 +243,9 @@ export function buildCards(p: Pressing): CardSpec[] {
   });
 
   // A5 — eras
-  if (p.eras.length) A('eras', 'Eras', (g) => {
+  // repeat rule: one era covering the whole period says nothing a sentence can't — leave it out
+  const oneEraAllYear = p.eras.length === 1 && p.eras[0].weeks >= 45;
+  if (p.eras.length && !oneEraAllYear) A('eras', 'Eras', (g) => {
     frame(g, p, 'A', n(), p.eras.length === 1 ? 'One era, start to finish' : `Your year in ${p.eras.length} eras`);
     const top = 300, bottom = 1700, span = Date.parse(y.period.to) - Date.parse(y.period.from);
     const colors = [C.amber, C.coral, C.moss, C.violet, C.cream, C.dust];
@@ -197,7 +262,8 @@ export function buildCards(p: Pressing): CardSpec[] {
   });
 
   // Four seasons
-  if (p.seasons.length) A('seasons', 'Seasons', (g) => {
+  const seasonArtists = new Set(p.seasons.filter((x) => x.artist).map((x) => x.artist));
+  if (p.seasons.length && seasonArtists.size >= 2) A('seasons', 'Seasons', (g) => {
     frame(g, p, 'A', n(), 'Four seasons');
     const col: Record<string, string> = { Winter: C.violet, Spring: C.moss, Summer: C.amber, Autumn: C.coral };
     const glyph: Record<string, string> = { Winter: '❄', Spring: '✿', Summer: '☀', Autumn: '❦' };
@@ -211,9 +277,27 @@ export function buildCards(p: Pressing): CardSpec[] {
       if (!x.artist) { text(g, 'Silence', bx + 34, by + 170, 52, SERIF, C.dust); return; }
       const yy = fitText(g, x.artist, bx + 34, by + 100, cw - 68, 64, SERIF, 3, C.cream, 34);
       if (x.track) { const y2 = fitText(g, `“${x.track}”`, bx + 34, yy + 20, cw - 68, 36, SERIF, 2, C.dust, 26); void y2; }
-      text(g, fmtHours(x.hours), bx + 34, by + ch - 40, 28, MONO, C.dust);
+      text(g, `${fmtHours(x.hours)} that ${x.name.toLowerCase()}`, bx + 34, by + ch - 40, 26, MONO, C.dust, { max: cw - 68 });
     });
   });
+
+
+  // A different kind of daytime
+  if (p.daytime) A('daytime', 'Daytime', (g) => {
+    const d = p.daytime!;
+    const hr = (h: number) => (h === 12 ? 'noon' : h < 12 ? `${h} AM` : `${h - 12} PM`);
+    frame(g, p, 'A', n(), 'A different kind of daytime');
+    const same = d.discoveryPeak === d.familiarPeak;
+    fitText(g, same ? `Discovery and the familiar keep the same hours: ${hr(d.discoveryPeak)}` : `You go looking at ${hr(d.discoveryPeak)}. You go home at ${hr(d.familiarPeak)}.`, M, 300, W - 2 * M, 96, SERIF, 3);
+    const lane = (y0: number, label: string, peak: number, share: number, nS: number, col: string) => {
+      text(g, label, M, y0, 26, MONO, col);
+      for (let h = 9; h <= 17; h++) { const x = M + ((h - 9) / 8) * (W - 2 * M - 40); g.beginPath(); g.arc(x + 20, y0 + 70, h === peak ? 30 : 10, 0, Math.PI * 2); g.fillStyle = h === peak ? col : alpha(C.cream, 0.15); g.fill(); }
+      text(g, `${nS} sessions · ${pct(share)} start after 1 PM`, M, y0 + 150, 28, MONO, C.dust);
+    };
+    lane(860, 'DISCOVERY RUNS', d.discoveryPeak, d.discoveryShareAfternoon, d.discoverySessions, C.moss);
+    lane(1140, 'EVERYTHING ELSE', d.familiarPeak, d.familiarShareAfternoon, d.familiarSessions, C.amber);
+    text(g, '9 AM', M, 1420, 24, MONO, C.dust); text(g, '5 PM', W - M, 1420, 24, MONO, C.dust, { align: 'right' });
+  }, { receipt: p.daytime.receipt });
 
   // A6 — the clock
   A('clock', 'Clock', (g) => {
@@ -237,20 +321,22 @@ export function buildCards(p: Pressing): CardSpec[] {
   if (p.depth) B('depth', 'The deep end', (g) => {
     const d = p.depth!;
     frame(g, p, 'B', n(), 'How deep you went');
-    text(g, `${fmtListeners(listenersAt(d.avg))}`, M, 420, 180, SERIF, C.cream);
-    text(g, 'listeners — the size of your average artist’s audience', M, 480, 32, SANS, C.dust, { weight: 300 });
+    if (d.deepest) {
+      text(g, `${fmtInt(d.deepest.plays)} plays`, M, 400, 150, SERIF, C.cream);
+      const yy0 = fitText(g, `of ${d.deepest.artist}`, M, 410, W - 2 * M, 72, SERIF, 2, C.amber);
+      text(g, `${fmtListeners(d.deepest.listeners)} Last.fm listeners worldwide — your deepest regular`, M, yy0 + 30, 28, SANS, C.dust, { weight: 300, max: W - 2 * M });
+    } else text(g, `≈ ${fmtListeners(listenersAt(d.avg))}`, M, 420, 150, SERIF, C.cream);
     // the dial: stadium → basement
-    const x0 = M, x1 = W - M, yy = 620; const pos = Math.min(1, Math.max(0, d.avg / 0.6));
+    const x0 = M, x1 = W - M, yy = 700; const pos = Math.min(1, Math.max(0, d.avg / 0.6));
     const grd = g.createLinearGradient(x0, 0, x1, 0); grd.addColorStop(0, C.dust); grd.addColorStop(1, C.amber);
     rr(g, x0, yy, x1 - x0, 26, 13); g.fillStyle = grd; g.fill();
     const allPos = Math.min(1, Math.max(0, d.allTime / 0.6));
     g.fillStyle = C.cream; g.fillRect(x0 + (x1 - x0) * allPos - 2, yy - 18, 4, 62);
     g.beginPath(); g.arc(x0 + (x1 - x0) * pos, yy + 13, 30, 0, Math.PI * 2); g.fillStyle = C.ink; g.fill(); g.lineWidth = 8; g.strokeStyle = C.amber; g.stroke();
     text(g, 'STADIUM', x0, yy + 100, 24, MONO, C.dust); text(g, 'BASEMENT', x1, yy + 100, 24, MONO, C.dust, { align: 'right' });
-    text(g, `▏ your all-time average · this period ${d.avg >= d.allTime ? 'deeper' : 'shallower'} than usual`, x0, yy + 150, 26, MONO, C.dust, { max: x1 - x0 });
-    let y2 = 960;
-    if (d.deepest) { text(g, 'Deepest cut', M, y2, 30, SANS, C.dust, { weight: 300 }); y2 = fitText(g, d.deepest.artist, M, y2 + 10, W - 2 * M, 84, SERIF, 2); text(g, `${fmtListeners(d.deepest.listeners)} listeners worldwide · you played them ${fmtInt(d.deepest.plays)} times`, M, y2 + 30, 28, MONO, C.amber, { max: W - 2 * M }); y2 += 160; }
-    if (d.surface) { text(g, 'Your most mainstream habit', M, y2, 30, SANS, C.dust, { weight: 300 }); y2 = fitText(g, d.surface.artist, M, y2 + 10, W - 2 * M, 64, SERIF, 1); text(g, `${fmtListeners(d.surface.listeners)} listeners · ${fmtInt(d.surface.plays)} plays`, M, y2 + 30, 28, MONO, C.dust); y2 += 140; }
+    text(g, `● now ≈ ${fmtListeners(listenersAt(d.avg))} · ▏ all-time ≈ ${fmtListeners(listenersAt(d.allTime))} listeners`, x0, yy + 150, 24, MONO, C.dust, { max: x1 - x0 });
+    let y2 = 1040;
+    if (d.surface) { text(g, 'Your most widely-loved regular', M, y2, 30, SANS, C.dust, { weight: 300 }); y2 = fitText(g, d.surface.artist, M, y2 + 10, W - 2 * M, 64, SERIF, 1); text(g, `${fmtListeners(d.surface.listeners)} listeners · ${fmtInt(d.surface.plays)} plays`, M, y2 + 30, 28, MONO, C.dust); y2 += 140; }
     if (d.underground > 0) text(g, `${pct(d.underground)} of your hours went to artists under 50k listeners`, M, Math.min(y2 + 20, 1700), 32, SANS, C.cream, { weight: 300, max: W - 2 * M });
   });
 
@@ -303,14 +389,14 @@ export function buildCards(p: Pressing): CardSpec[] {
 
   if (p.attention && p.attention.sessions > 0) B('attention', 'Attention', (g) => {
     const a = p.attention!;
-    frame(g, p, 'B', n(), 'How much you actually heard');
+    frame(g, p, 'B', n(), 'How much you were steering');
     // a ring: attended share
     const cx = W / 2, cy = 700, r = 300;
     g.lineWidth = 60; g.strokeStyle = alpha(C.cream, 0.08); g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
     g.strokeStyle = C.moss; g.lineCap = 'round'; g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * a.attended); g.stroke(); g.lineCap = 'butt';
     text(g, pct(a.attended), cx, cy + 50, 170, SERIF, C.cream, { align: 'center' });
-    text(g, `${fmtInt(a.attendedHours)} hours with you in the room`, M, 1140, 44, SERIF, C.cream);
-    text(g, 'the rest was autoplay with nobody touching the controls', M, 1195, 28, SANS, C.dust, { weight: 300 });
+    text(g, `${fmtInt(a.attendedHours)} hours within 2 h of a tap`, M, 1140, 44, SERIF, C.cream);
+    text(g, 'of a skip, pause, pick or open; the rest ran untouched', M, 1195, 28, SANS, C.dust, { weight: 300, max: W - 2 * M });
     if (a.topShape) {
       const sh = SHAPE_LABELS[a.topShape];
       text(g, `Across ${fmtInt(a.sessions)} sessions your signature was`, M, 1330, 32, SANS, C.dust, { weight: 300 });
@@ -351,8 +437,10 @@ export function buildCards(p: Pressing): CardSpec[] {
     if (s.slowest) { text(g, `Slowest · ${s.slowest.bpm} BPM`, M, yy, 30, MONO, C.moss); yy = fitText(g, s.slowest.track, M, yy + 5, W - 2 * M, 60, SERIF, 1); text(g, s.slowest.artist, M, yy + 25, 30, SANS, C.dust, { weight: 300 }); }
   });
 
-  if (p.weather) B('weather', 'Weather', (g) => {
-    const w = p.weather!;
+  // repeat rule: a rainy-day song that is also the top track adds nothing; a weather card with no pull and no song goes
+  const wx = p.weather && { ...p.weather, rainSong: p.weather.rainSong && p.weather.rainSong.track !== y.topTracks[0]?.track ? p.weather.rainSong : null };
+  if (wx && (wx.lift >= 1.15 || wx.rainSong)) B('weather', 'Weather', (g) => {
+    const w = wx!;
     frame(g, p, 'B', n(), 'The forecast, in hindsight');
     text(g, w.glyph, W / 2, 720, 380, SANS, C.cream, { align: 'center' });
     if (w.lift >= 1.15) { fitText(g, `${w.label} days pulled you in`, M, 860, W - 2 * M, 96, SERIF, 2); text(g, `${pct(w.share)} of your listening fell on ${w.label.toLowerCase()} days — ${w.lift.toFixed(1)}× your usual`, M, 1130, 30, SANS, C.dust, { weight: 300, max: W - 2 * M }); }
@@ -378,14 +466,18 @@ export function buildCards(p: Pressing): CardSpec[] {
 
   if (y.keptDiscoveries.length || y.droppedDiscoveries.length) B('discoveries', 'Discoveries', (g) => {
     frame(g, p, 'B', n(), `${fmtInt(y.newArtists)} new artist${y.newArtists === 1 ? '' : 's'}. Some stayed.`);
-    const col = (title: string, sub: string, list: { artist: string; plays: number }[], x: number, color: string) => {
+    const both = y.keptDiscoveries.length > 0 && y.droppedDiscoveries.length > 0;
+    const col = (title: string, sub: string, list: { artist: string; plays: number }[], x: number, color: string, wmax: number) => {
       text(g, title, x, 340, 64, SERIF, color); text(g, sub, x, 390, 26, MONO, C.dust);
-      list.slice(0, 7).forEach((d, i) => { text(g, d.artist, x, 500 + i * 150, 44, SERIF, C.cream, { max: 400 }); text(g, `${d.plays} plays`, x, 545 + i * 150, 26, MONO, C.dust); });
-      if (!list.length) text(g, title === 'Stuck' ? 'Too soon to tell' : 'None — you kept them all', x, 500, 36, SANS, C.dust, { weight: 300 });
+      list.slice(0, 7).forEach((d, i) => { text(g, d.artist, x, 500 + i * 150, both ? 44 : 60, SERIF, C.cream, { max: wmax }); text(g, `${d.plays} plays`, x, 545 + i * 150, 26, MONO, C.dust); });
     };
-    col('Stuck', 'still playing 90+ days on', y.keptDiscoveries, M, C.moss);
-    g.strokeStyle = C.line; g.lineWidth = 2; g.beginPath(); g.moveTo(W / 2, 300); g.lineTo(W / 2, 1600); g.stroke();
-    col('Faded', 'burned bright, gone in 90', y.droppedDiscoveries, W / 2 + 40, C.coral);
+    if (both) {
+      col('Stuck', 'still playing 90+ days on', y.keptDiscoveries, M, C.moss, 400);
+      g.strokeStyle = C.line; g.lineWidth = 2; g.beginPath(); g.moveTo(W / 2, 300); g.lineTo(W / 2, 1560); g.stroke();
+      col('Faded', 'burned bright, gone in 90', y.droppedDiscoveries, W / 2 + 40, C.coral, 400);
+    } else if (y.keptDiscoveries.length) col('Stuck', 'still playing 90+ days after you found them', y.keptDiscoveries, M, C.moss, W - 2 * M);
+    else col('Burned bright', 'heard a lot, then not again within 90 days', y.droppedDiscoveries, M, C.coral, W - 2 * M);
+    text(g, 'first heard in the last 90 days? too new to call', M, 1660, 24, MONO, C.dust, { max: W - 2 * M });
   });
 
   if (p.awards.length >= 2) B('awards', 'Superlatives', (g) => {
@@ -400,15 +492,73 @@ export function buildCards(p: Pressing): CardSpec[] {
     });
   });
 
+
+  // The second listen — which first listens got another session
+  if (p.second) B('second', 'The second listen', (g) => {
+    const s2 = p.second!;
+    frame(g, p, 'B', n(), 'Which first listens got a second chance?');
+    text(g, fmtInt(s2.returned), M, 480, 260, SERIF, C.cream);
+    font(g, 260, SERIF); const wR = g.measureText(fmtInt(s2.returned)).width;
+    text(g, `of ${fmtInt(s2.eligible)}`, M + wR + 30, 480, 70, SERIF, C.dust);
+    text(g, 'new artists got another session within 30 days', M, 550, 36, SANS, C.dust, { weight: 300, max: W - 2 * M });
+    // a field: one dot per eligible artist, the returners lit
+    const cols = 30, dots = Math.min(s2.eligible, 30 * 18), gap = (W - 2 * M) / cols, lit = Math.round((s2.returned / s2.eligible) * dots);
+    for (let k = 0; k < dots; k++) { g.beginPath(); g.arc(M + (k % cols) * gap + gap / 2, 640 + Math.floor(k / cols) * gap + gap / 2, k < lit ? 11 : 6, 0, Math.PI * 2); g.fillStyle = k < lit ? C.moss : alpha(C.cream, 0.15); g.fill(); }
+    const yy = 640 + Math.ceil(dots / cols) * gap + 80;
+    text(g, `${pct(s2.returned / s2.eligible)} came back for more`, M, yy, 56, SERIF, C.moss);
+    if (s2.example) { text(g, 'The one you returned to most', M, yy + 110, 30, SANS, C.dust, { weight: 300 }); text(g, s2.example.artist, M, yy + 190, 72, SERIF, C.cream, { max: W - 2 * M }); text(g, `${s2.example.sessions} more sessions in their first month${s2.example.track ? ` · try “${s2.example.track}”` : ''}`, M, yy + 245, 28, MONO, C.dust, { max: W - 2 * M }); }
+  }, { receipt: p.second.receipt });
+
+  // The scene that stayed
+  if (p.stayed) B('stayed', 'The scene that stayed', (g) => {
+    const st = p.stayed!;
+    frame(g, p, 'B', n(), 'The scene that stayed');
+    let yy = fitText(g, st.label, M, 260, W - 2 * M, 150, SERIF, 2, C.amber);
+    text(g, `FIRST IN YOUR ARCHIVE · ${fmtDay(st.first.day).toUpperCase()}`, M, yy + 50, 26, MONO, C.dust);
+    yy = fitText(g, `“${st.first.track}”`, M, yy + 70, W - 2 * M, 64, SERIF, 2);
+    text(g, st.first.artist, M, yy + 30, 34, SANS, C.dust, { weight: 300, max: W - 2 * M });
+    yy += 160;
+    const stat = (big: string, small: string) => { text(g, big, M, yy + 110, 130, SERIF, C.cream); font(g, 130, SERIF); const w0 = g.measureText(big).width; text(g, small, M + w0 + 30, yy + 110, 40, SERIF, C.dust); yy += 170; };
+    stat(fmtInt(st.days), 'days you came back to it'); stat(fmtInt(st.artists), 'artists in it'); stat(fmtInt(st.months), st.months === 1 ? 'month' : 'months');
+    text(g, `last played ${fmtDay(st.last)}`, M, yy + 40, 28, MONO, C.moss);
+  }, { receipt: p.stayed.receipt });
+
+  // Between two scenes
+  if (p.between) B('between', 'Between two scenes', (g) => {
+    const b = p.between!;
+    frame(g, p, 'B', n(), 'You kept putting these side by side');
+    // two overlapping circles
+    g.globalAlpha = 0.75; g.beginPath(); g.arc(W / 2 - 150, 640, 260, 0, Math.PI * 2); g.fillStyle = alpha(C.amber, 0.5); g.fill(); g.beginPath(); g.arc(W / 2 + 150, 640, 260, 0, Math.PI * 2); g.fillStyle = alpha(C.violet, 0.5); g.fill(); g.globalAlpha = 1;
+    text(g, `${b.sessions}`, W / 2, 660, 110, SERIF, C.cream, { align: 'center' });
+    text(g, 'sessions', W / 2, 710, 26, MONO, C.cream, { align: 'center' });
+    fitText(g, b.a, M, 960, W / 2 - M, 64, SERIF, 2, C.amber, 36); fitText(g, b.b, W / 2 + 20, 960, W / 2 - M - 20, 64, SERIF, 2, C.violet, 36);
+    text(g, `${b.lift.toFixed(1)}× more often than their sizes predict`, M, 1180, 36, SANS, C.cream, { weight: 300, max: W - 2 * M });
+    if (b.example) { text(g, `e.g. ${fmtDay(b.example.day)}`, M, 1300, 26, MONO, C.dust); text(g, `${b.example.a}  +  ${b.example.b}`, M, 1380, 52, SERIF, C.cream, { max: W - 2 * M }); }
+  }, { receipt: p.between.receipt });
+
+  // The almost-forgotten single
+  if (p.forgotten) B('forgotten', 'Play it again', (g) => {
+    const f = p.forgotten!;
+    frame(g, p, 'B', n(), 'The almost-forgotten single');
+    text(g, `${fmtDay(f.day)}, you gave`, M, 340, 44, SERIF, C.dust);
+    let yy = fitText(g, f.artist, M, 360, W - 2 * M, 140, SERIF, 3);
+    text(g, `${Math.round(f.minutes)} minutes · ${f.tracks} plays · one sitting`, M, yy + 40, 32, MONO, C.amber);
+    text(g, '…and never went back.', M, yy + 150, 64, SERIF, C.cream);
+    vinyl(g, W / 2, yy + 560, 280, C.coral);
+    yy += 920;
+    text(g, 'Start here:', M, Math.min(yy, 1600), 30, SANS, C.dust, { weight: 300 });
+    text(g, `“${f.track}”`, M, Math.min(yy + 70, 1680), 54, SERIF, C.cream, { max: W - 2 * M });
+  }, { receipt: f_receipt(p) });
+
   // Patient zero — the first track of every new scene
-  if (p.patientZero.length) B('patientzero', 'Patient zero', (g) => {
-    frame(g, p, 'B', n(), 'Where each new obsession started');
+  if (p.patientZero.length) B('patientzero', 'First in your archive', (g) => {
+    frame(g, p, 'B', n(), 'First in your archive');
     const n0 = p.patientZero.length, slot = Math.min(380, 1400 / n0); let yy = 300;
     p.patientZero.forEach((z, i) => {
-      text(g, `${fmtDay(z.day).toUpperCase()} · PATIENT ZERO FOR`, M, yy + 34, 26, MONO, C.dust);
+      text(g, `${fmtDay(z.day).toUpperCase()} · FIRST RECORDED PLAY OF`, M, yy + 34, 26, MONO, C.dust);
       text(g, z.label, M, yy + 120, n0 <= 3 ? 84 : 66, SERIF, [C.amber, C.moss, C.coral, C.violet][i % 4], { max: W - 2 * M });
       const y2 = fitText(g, `“${z.track}”`, M, yy + 140, W - 2 * M, n0 <= 3 ? 54 : 44, SERIF, 2, C.cream, 32);
-      text(g, `${z.artist} → ${fmtHours(z.hours)} of ${z.label} since`, M, y2 + 26, 28, MONO, C.dust, { max: W - 2 * M });
+      text(g, `${z.artist} · then ${fmtHours(z.hours)} of ${z.label} this period`, M, y2 + 26, 28, MONO, C.dust, { max: W - 2 * M });
       yy += slot; if (i < n0 - 1) { g.strokeStyle = C.line; g.lineWidth = 2; g.beginPath(); g.moveTo(M, yy - 20); g.lineTo(W - M, yy - 20); g.stroke(); }
     });
   });
@@ -449,7 +599,8 @@ export function buildCards(p: Pressing): CardSpec[] {
   });
 
   // Year over year
-  if (p.yoy) B('yoy', 'Then vs now', (g) => {
+  const yoyFlat = !!p.yoy && p.yoy.now.code === p.yoy.then.code && p.yoy.now.topArtist === p.yoy.then.topArtist && Math.abs(p.yoy.now.hours - p.yoy.then.hours) / Math.max(1, p.yoy.then.hours) < 0.15;
+  if (p.yoy && !yoyFlat) B('yoy', 'Then vs now', (g) => {
     const { now, then } = p.yoy!;
     frame(g, p, 'B', n(), `${then.label === 'the period before' ? 'The period before' : then.label} → ${now.label}`);
     const L = M, Rx = W / 2 + 30, cw = W / 2 - M - 30;
@@ -522,6 +673,23 @@ export function buildCards(p: Pressing): CardSpec[] {
     text(g, 'every line is a fact from your record · medium heat', M, 1720, 22, MONO, C.dust);
   } });
 
+  // The other 98% — leave with music
+  if (p.other98) cards.push({ id: 'other98', side: 'R', title: `The other ${Math.round(p.other98.share * 100)}%`, w: W, h: H, playlist: 'other98', receipt: p.other98.receipt, draw: (g) => {
+    const o = p.other98!;
+    frame(g, p, 'R', '∞', 'Before you go');
+    text(g, 'Take six from', M, 340, 64, SERIF, C.dust);
+    text(g, `the other ${Math.round(o.share * 100)}%`, M, 470, 120, SERIF, C.amber, { max: W - 2 * M });
+    text(g, `everything outside ${o.excluded.length === 1 ? o.excluded[0] : `your top ${o.excluded.length}`}`, M, 535, 30, SANS, C.dust, { weight: 300, max: W - 2 * M });
+    let yy = 640;
+    o.tracks.slice(0, 6).forEach((t, i) => {
+      text(g, String(i + 1).padStart(2, '0'), M, yy + 60, 28, MONO, C.amber);
+      text(g, t.track, M + 80, yy + 60, 54, SERIF, C.cream, { max: W - 2 * M - 80 });
+      text(g, t.artist, M + 80, yy + 105, 28, SANS, C.dust, { weight: 300, max: W - 2 * M - 80 });
+      yy += 155;
+    });
+    text(g, `${o.tracks.length} songs in the playlist →`, M, Math.min(yy + 50, 1700), 30, MONO, C.moss);
+  } });
+
   // Sleeve — the summary, feed-sized
   cards.push({ id: 'sleeve', side: 'S', title: 'Sleeve', w: 1080, h: 1350, draw: (g, artMap) => {
     const w = 1080, h = 1350;
@@ -540,7 +708,28 @@ export function buildCards(p: Pressing): CardSpec[] {
     text(g, p.matrix.name, M + cw2 + 40, 1135, 40, SERIF, C.cream, { max: w - 2 * M - cw2 - 40 });
     text(g, p.matrix.axes.map((a) => a.word).join(' · '), M + cw2 + 40, 1180, 24, MONO, C.dust, { max: w - 2 * M - cw2 - 40 });
   } });
-  const PL: Record<string, string> = { tracks: 'tracks', earworms: 'earworms', seasons: 'seasons', depth: 'deepest', atlas: 'atlas', weather: 'weather', patientzero: 'patientzero', comeback: 'comeback', wild: 'wild' };
+  // receipts for the cards that don't carry their own
+  const pctS = (x: number) => `${Math.round(x * 100)}%`;
+  const R: Record<string, CardReceipt> = {
+    cover: { rule: 'Plays from your archive inside the period, after the current lens (attentive-only and year filters).', numbers: [`${fmtInt(y.plays)} plays`, `${fmtInt(y.days)} listening days`] },
+    headliner: { rule: 'Artists ranked by hours played in the period.', numbers: [`${fmtInt(y.artists)} artists`, `#1 = ${pctS((y.topArtists[0]?.hours ?? 0) / Math.max(1, y.hours))} of hours`] },
+    tracks: { rule: 'Songs ranked by number of plays in the period.', numbers: [`${fmtInt(y.tracks)} different songs`] },
+    earworms: { rule: 'A loop day = a day with 3+ plays of the same song. Back-to-back = the longest run of that song with nothing between. Ranked by loop days ×3 + longest run.', numbers: p.earworms[0] ? [`${p.earworms[0].loopDays} loop days`, `${p.earworms[0].bestRun} in a row`] : [] },
+    record: { rule: 'Albums ranked by hours played in the period.', numbers: [] },
+    clock: { rule: 'Hours of listening by local hour of day. “Late” = 11 PM–4 AM.', numbers: [`${pctS(y.lateShare)} of plays late`] },
+    depth: p.depth ? { rule: 'Popularity = Last.fm listener counts. The average is weighted by your hours and converted back to a listener count, so it describes where your time went, not a typical artist. Deepest regular = most obscure artist with 5+ plays.', numbers: [`${pctS(p.depth.coverage)} of hours with popularity`, `${pctS(p.depth.underground)} on < 50k-listener artists`] } : { rule: '', numbers: [] },
+    atlas: p.atlas ? { rule: 'Countries from MusicBrainz artist origins — where an artist is from, not where a sound began or where you heard it.', numbers: [`${p.atlas.countries} countries`, `${pctS(p.atlas.coverage)} of hours with a known origin`] } : { rule: '', numbers: [] },
+    scenes: { rule: 'Assigned scene families from artist tags, weighted by hours. One artist can carry several tags, so families overlap.', numbers: [] },
+    attention: { rule: 'A play counts as steered when you tapped something (skip, pause, pick, open, stop) within the 2 hours before it. Measured on everything, ignoring the attentive-only lens.', numbers: p.attention ? [`${pctS(p.attention.attended)} of time`, `${fmtInt(p.attention.sessions)} sessions`] : [] },
+    streak: { rule: 'Consecutive calendar days with at least one play.', numbers: [] },
+    sound: p.sound ? { rule: 'Tempo, energy and key from audio features, weighted by time played.', numbers: [`${pctS(p.sound.coverage)} of time with features`] } : { rule: '', numbers: [] },
+    words: { rule: p.words?.distinctive ? 'Lyric keywords ranked by how much more often they appear in this period’s songs than in your all-time listening. Lyrics themselves are never stored.' : 'The most frequent lyric keywords in the songs you played. Lyrics themselves are never stored.', numbers: p.words ? [`${fmtInt(p.words.tracks)} songs with lyrics`] : [] },
+    seasons: { rule: 'Meteorological seasons (Dec–Feb winter in the north). Hours are the whole season’s listening, not the one song.', numbers: [] },
+    matrix: { rule: 'Four measured values against cutoffs — your own medians when you have 2+ other full years with that evidence, else fixed. A “?” means the evidence isn’t there.', numbers: p.matrix.axes.map((a) => `${a.letter}: ${a.basis}`) },
+  };
+  for (const c of cards) if (!c.receipt && R[c.id]?.rule) c.receipt = R[c.id];
+
+  const PL: Record<string, string> = { tracks: 'tracks', earworms: 'earworms', seasons: 'seasons', depth: 'deepest', atlas: 'atlas', weather: 'weather', patientzero: 'patientzero', comeback: 'comeback', wild: 'wild', other98: 'other98', afternoon: 'afternoon' };
   for (const c of cards) { const k = PL[c.id]; if (k && p.playlists[k]?.length) c.playlist = k; }
   return cards;
 }
@@ -594,3 +783,35 @@ export function renderCard(card: CardSpec, art: ArtMap): HTMLCanvasElement {
 }
 
 export const cardFileName = (p: Pressing, card: CardSpec, i: number) => `deep-cuts-pressing-${p.review.label.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-${String(i + 1).padStart(2, '0')}-${card.id}.png`;
+
+// ── Cut your own sleeve ───────────────────────────────────────────────────────────────────────────
+export type SleeveChoice = { claim: string; trackId: string | null; note: string };
+
+/** The claims a listener can put on their own sleeve — each one a complete sentence backed by a card. */
+export function sleeveClaims(p: Pressing): string[] {
+  const y = p.review, out: string[] = [];
+  if (p.half) out.push(`It took ${fmtInt(p.half.n)} artists to fill half my year.`);
+  out.push(`${fmtInt(y.hours)} hours, ${fmtInt(y.artists)} artists, ${fmtInt(y.newArtists)} of them new to me.`);
+  if (p.second) out.push(`${fmtInt(p.second.returned)} of ${fmtInt(p.second.eligible)} new artists got a second listen.`);
+  if (p.earworms[0]) out.push(`I played “${p.earworms[0].track}” 3+ times a day on ${p.earworms[0].loopDays} different days.`);
+  if (p.depth?.deepest) out.push(`My deepest regular has ${fmtListeners(p.depth.deepest.listeners)} listeners. I played them ${fmtInt(p.depth.deepest.plays)} times.`);
+  if (p.atlas) out.push(`My music came from ${p.atlas.countries} countries.`);
+  if (p.stayed) out.push(`${p.stayed.label} arrived on ${fmtDay(p.stayed.first.day)} and stayed for ${p.stayed.days} days.`);
+  if (p.comeback) out.push(`After ${Math.round(p.comeback.gapDays / 30)} months away, I came back to ${p.comeback.artist}.`);
+  if (p.streak) out.push(`${p.streak.days} days in a row without missing a day.`);
+  if (p.matrix.axes.every((a) => a.known)) out.push(`${p.matrix.code}: ${p.matrix.name}.`);
+  return out;
+}
+
+export function customSleeve(p: Pressing, choice: SleeveChoice, tracks: { trackId: string; track: string; artist: string }[]): CardSpec {
+  const S = 1080, H2 = 1350, t = tracks.find((x) => x.trackId === choice.trackId) ?? null;
+  return { id: 'my-sleeve', side: 'S', title: 'My sleeve', w: S, h: H2, draw: (g) => {
+    g.fillStyle = C.ink; g.fillRect(0, 0, S, H2);
+    vinyl(g, S * 0.78, H2 * 0.36, 300, C.amber);
+    text(g, `THE PRESSING · ${p.review.label.toUpperCase()}`, M, 120, 24, MONO, C.dust);
+    let yy = fitText(g, choice.claim, M, 640, S - 2 * M, 84, SERIF, 4, C.cream, 44);
+    if (t) { text(g, 'ON REPEAT', M, yy + 60, 22, MONO, C.amber); yy = fitText(g, `“${t.track}”`, M, yy + 70, S - 2 * M, 54, SERIF, 2, C.cream, 34); text(g, t.artist, M, yy + 25, 30, SANS, C.dust, { weight: 300, max: S - 2 * M }); yy += 60; }
+    if (choice.note.trim()) { g.font = 'italic 300 42px Fraunces, Georgia, serif'; g.fillStyle = C.coral; wrap(g, `— ${choice.note.trim()}`, S - 2 * M).slice(0, 3).forEach((l, i) => g.fillText(l, M, Math.min(yy + 70 + i * 52, H2 - 160))); }
+    text(g, p.catalogue, M, H2 - 80, 22, MONO, C.dust); text(g, 'deep cuts', S - M, H2 - 80, 22, MONO, C.dust, { align: 'right' });
+  } };
+}

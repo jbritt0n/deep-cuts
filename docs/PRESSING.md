@@ -72,3 +72,55 @@ Tests: `src/lib/__tests__/pressing.test.ts`. Smoke test: `npx tsx scripts/smoke-
 **Other changes**
 - **Monthly:** the Monthly… picker covers the last 12 months. *Then vs now* becomes "vs last month".
 - **Southern hemisphere:** seasons flip when the weather location is south of the equator.
+
+## v2.3 — after the Astra review
+
+**Trust fixes**
+- **Heard in the wild** stops counting streams at the end of the period. A 2026 play can no longer change the 2025 story.
+- **Matrix code:** a letter reads **`?`** when its evidence is missing. The thresholds are:
+  - **N/L:** < 50 plays
+  - **D/S:** < 20 % of hours with popularity data. It never falls back to "new artists".
+  - **F/W:** < 5 artists
+  - **A/M:** < 10 sessions. Missing sessions are never treated as 0 %.
+- **Codes with a `?`** are named "Not fully pressed". The catalogue writes the `?` as `X`.
+- **"Your usual"** is printed only for axes that have their own baseline (2+ other years with that evidence). Every other axis prints "fixed cutoff".
+- **Every axis carries a `basis`:** what the value was measured on, and its coverage.
+
+**Wording**
+- **D/S** is now *Deep-cut / Spotlight* (it was Deep/Surface). Neutral one-liners for LSFA, LSFM and NSFA.
+- **Attention** now says "within 2 h of a tap" (the attended flag means an interaction in the previous 2 hours), not "in the room".
+- **Seasons:** hours read "… that winter".
+- **First in your archive** replaces Patient zero.
+- **Duet:** labelled "similarity among our top 100 artists".
+- **Discoveries:** an empty column is hidden. Artists first heard in the last 90 days are marked too new to call.
+- **The deep end** leads with a named artist and plays. The weighted average moves to the receipt.
+- **Awards** that re-crown the headliner or the top track are dropped.
+
+**Repeat rule.** A card that would only repeat what an earlier one said is left out:
+- the Eras card, when one era covers 45+ weeks
+- Seasons, when one artist wins every season
+- the rainy-day song, when it is also the top track (and Weather, when there is no pull and no song)
+- Then vs now, when the code, headliner and hours (±15 %) are all unchanged
+
+**New stories** (`pressingStories.ts`), each with a receipt:
+
+| Card | Rule |
+|---|---|
+| Half the record | artists ranked by hours; how many it takes to pass 50 % (cumulative groove, with #1, #10 and the halfway artist) |
+| The second listen | first plays in your whole archive inside the period that have a full 30 days to observe; "returned" = a different session within 30 days |
+| One afternoon | top 3 discovery runs by size × novelty; six stops in play order. Pick which afternoon under the player |
+| Returning cast | outside the top 10 by hours; most different calendar months (4+) |
+| Daytime | 9 AM–6 PM sessions: discovery runs vs everything else; peak hour and the share starting after 1 PM; needs 10+ of each |
+| The scene that stayed | a new-to-archive scene with the most listening days (2+ artists, 5+ days) |
+| Between two scenes | the scene-family pair that most often shares sessions above expectation (5+ sessions, 2+ artists each) |
+| Play it again | a new artist given one sitting (15+ min, 3+ plays) and not played again, with 30+ days for a return to have happened |
+| The other N% | closing card: leaves out the top artist (top 5 if #1 has ≥ 5 %); one most-played song per artist, a month at a time; becomes a playlist |
+
+**Receipts.** Every card has one: the rule, the numbers and the coverage. Flip the card with **Receipt** under the player or the **R** key. The HTML story has a receipt button too.
+
+**Cut your own sleeve.** Choose one claim (`sleeveClaims`), a song and a note of up to 140 characters. Your sleeve replaces the default one in exports.
+
+**Three-record swap** (`pressingFriend.ts` + `pressingSwap.ts`):
+- Export three songs, each with a "play this if…" line.
+- Importing a friend's three checks every pick against your whole archive (Spotify id, then normalised title and artist) and reports one of: played before, artist known, or new to you.
+- The swap gets its own card and a playlist.

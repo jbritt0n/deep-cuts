@@ -17,7 +17,7 @@ export type Comeback = { artist: string; artistId: string; gapDays: number; last
 export type WildYear = { captures: number; songs: number; neverStreamed: number; kept: { track: string; artist: string; heard: string; plays: number; trackId: string | null }[] };
 export type Outlook = { warm: Front[]; cold: Front[]; asOf: string };
 export type Roast = { lines: Receipt[] };
-export type AxisValues = { late: number; depth: number | null; top5: number; album: number };
+export type AxisValues = { late: number; depth: number | null; top5: number; album: number | null };
 export type Baseline = { years: number; values: AxisValues[]; median: AxisValues };
 
 const TRACK_COLS = `p.track_id AS trackId, arg_max(p.track_name, p.played_at) AS track, arg_max(p.artist_id, p.played_at) AS artistId, arg_max(p.artist_name, p.played_at) AS artist,
@@ -72,7 +72,7 @@ export async function wildYear(p: Period): Promise<WildYear | null> {
     WITH w AS (SELECT track_key, artist_key, arg_min(track_name, heard_at) AS t, arg_min(artist_name, heard_at) AS a, MIN(heard_at) AS heard FROM wild_plays WHERE ${R} GROUP BY 1, 2),
          pl AS (SELECT lower(trim(regexp_replace(regexp_replace(track_name, '\\s*[\\(\\[].*$', ''), '\\s+-\\s+.*$', ''))) AS track_key, lower(trim(artist_name)) AS artist_key, played_at, track_id FROM plays_resolved)
     SELECT w.t, w.a, CAST(CAST(w.heard AS DATE) AS VARCHAR) AS heard, COUNT(pl.played_at) AS n, arg_max(pl.track_id, pl.played_at) AS id
-    FROM w JOIN pl ON pl.track_key = w.track_key AND pl.artist_key = w.artist_key AND pl.played_at > w.heard
+    FROM w JOIN pl ON pl.track_key = w.track_key AND pl.artist_key = w.artist_key AND pl.played_at > w.heard AND pl.played_at < DATE '${p.to}'
     GROUP BY 1, 2, 3 HAVING n >= 3 ORDER BY n DESC LIMIT 5`);
   return { captures: num(o.c), songs: num(o.s), neverStreamed: num(o.never), kept: kept.map((r) => ({ track: String(r.t), artist: String(r.a ?? ''), heard: String(r.heard), plays: num(r.n), trackId: str(r.id) })) };
 }
@@ -122,12 +122,13 @@ export async function baseline(excludeLabel: string): Promise<Baseline | null> {
          a AS (SELECT year(played_at) AS yr, artist_id, SUM(ms_played) AS ms FROM plays_resolved p WHERE artist_id IS NOT NULL ${P} GROUP BY 1, 2),
          top AS (SELECT yr, SUM(ms) FILTER (WHERE rn <= 5) * 1.0 / SUM(ms) AS top5 FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY yr ORDER BY ms DESC) AS rn FROM a) GROUP BY 1),
          d AS (SELECT a.yr, SUM(a.ms * o.obscurity) / NULLIF(SUM(a.ms), 0) AS depth, SUM(a.ms) FILTER (WHERE o.obscurity IS NOT NULL) * 1.0 / NULLIF((SELECT ms FROM y WHERE y.yr = a.yr), 0) AS cov FROM a LEFT JOIN artist_obscurity o USING (artist_id) WHERE o.obscurity IS NOT NULL GROUP BY 1),
-         s AS (SELECT year(start_at) AS yr, COUNT(*) FILTER (WHERE session_shape IN ('album_ride', 'deep_dive')) * 1.0 / COUNT(*) AS album FROM sessions WHERE track_count >= 3 GROUP BY 1)
-    SELECT y.yr, y.late * 1.0 / y.plays AS late, top.top5, d.depth, d.cov, s.album FROM y JOIN top USING (yr) LEFT JOIN d USING (yr) LEFT JOIN s USING (yr)
+         s AS (SELECT year(start_at) AS yr, COUNT(*) FILTER (WHERE session_shape IN ('album_ride', 'deep_dive')) * 1.0 / COUNT(*) AS album, COUNT(*) AS n FROM sessions WHERE track_count >= 3 GROUP BY 1)
+    SELECT y.yr, y.late * 1.0 / y.plays AS late, top.top5, d.depth, d.cov, s.album, s.n AS sn FROM y JOIN top USING (yr) LEFT JOIN d USING (yr) LEFT JOIN s USING (yr)
     WHERE y.yr < year(current_date) AND y.ms >= 50 * 3600000 ORDER BY 1`);
-  const vals = rows.filter((r) => String(r.yr) !== excludeLabel).map((r) => ({ late: num(r.late), top5: num(r.top5), album: num(r.album), depth: num(r.cov) >= 0.2 ? num(r.depth) : null }));
+  const vals = rows.filter((r) => String(r.yr) !== excludeLabel).map((r) => ({ late: num(r.late), top5: num(r.top5), album: num(r.sn) >= 10 ? num(r.album) : null, depth: num(r.cov) >= 0.2 ? num(r.depth) : null }));
   if (vals.length < 2) return null;
   const med = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
   const depths = vals.map((v) => v.depth).filter((d): d is number => d != null);
-  return { years: vals.length, values: vals, median: { late: med(vals.map((v) => v.late)), top5: med(vals.map((v) => v.top5)), album: med(vals.map((v) => v.album)), depth: depths.length >= 2 ? med(depths) : null } };
+  const albums = vals.map((v) => v.album).filter((d): d is number => d != null);
+  return { years: vals.length, values: vals, median: { late: med(vals.map((v) => v.late)), top5: med(vals.map((v) => v.top5)), album: albums.length >= 2 ? med(albums) : null, depth: depths.length >= 2 ? med(depths) : null } };
 }

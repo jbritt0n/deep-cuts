@@ -14,6 +14,8 @@ import { rangeWeather } from './weatherQueries';
 import { bucketInfo } from './weather';
 import { countryName } from './originQueries';
 import type { TrackRow } from './types';
+import { afternoons, betweenScenes, daytime, forgottenSingle, halfRecord, other98, returningCast, sceneStayed, secondListen,
+  type Afternoon, type BetweenScenes, type Daytime, type ForgottenSingle, type HalfRecord, type Other98, type ReturningCast, type SceneStayed, type SecondListen } from './pressingStories';
 import { baseline, cardPlaylists, comeback, outlook, patientZero, previousPeriod, roast, southern, wildYear, type Baseline, type Comeback, type Outlook, type PatientZero, type Roast, type WildYear } from './pressingExtras';
 
 export type PressingEra = { name: string; /** weeks inside the period */ start: string; end: string; weeks: number; hours: number; lead: string | null; inProgress: boolean };
@@ -28,8 +30,10 @@ export type Earworm = { trackId: string | null; track: string; artist: string; p
 export type PressingStreak = { days: number; from: string; to: string; bigDay: { day: string; hours: number; artist: string | null } | null; longestSession: { day: string; minutes: number; tracks: number } | null };
 export type Season = { name: 'Winter' | 'Spring' | 'Summer' | 'Autumn'; hours: number; artist: string | null; track: string | null; trackArtist: string | null };
 export type YoySide = { label: string; hours: number; artists: number; newArtists: number; topArtist: string | null; listeners: number | null; countries: number | null; code: string; name: string };
-export type Cutoffs = { late: number; depth: number; top5: number; album: number; personal: boolean; years: number };
-export type MatrixAxis = { id: 'time' | 'depth' | 'loyalty' | 'form'; letter: string; word: string; other: string; value: number; threshold: number; receipt: string };
+/** personal: which axes are read against your own years (an axis without ≥ 2 years of evidence stays on the fixed cutoff). */
+export type Cutoffs = { late: number; depth: number; top5: number; album: number; personal: boolean; years: number; mine?: { late: boolean; depth: boolean; top5: boolean; album: boolean } };
+/** letter '?' = not enough evidence to call this axis. basis says what the value was measured on. */
+export type MatrixAxis = { id: 'time' | 'depth' | 'loyalty' | 'form'; letter: string; word: string; other: string; value: number; threshold: number; receipt: string; basis: string; known: boolean };
 export type Matrix = { code: string; name: string; line: string; axes: MatrixAxis[]; personal: boolean };
 
 export type Pressing = {
@@ -58,7 +62,16 @@ export type Pressing = {
   playlists: Record<string, TrackRow[]>;
   /** top 100 artists by hours — only for the friend code file */
   wideArtists: { name: string; hours: number }[];
-  baseline: Baseline | null; // e.g. DC-2025-NDWA
+  baseline: Baseline | null;
+  half: HalfRecord | null;
+  second: SecondListen | null;
+  afternoons: Afternoon[];
+  other98: Other98 | null;
+  cast: ReturningCast | null;
+  stayed: SceneStayed | null;
+  between: BetweenScenes | null;
+  daytime: Daytime | null;
+  forgotten: ForgottenSingle | null; // e.g. DC-2025-NDWA
 };
 
 const safe = async <T,>(fn: () => Promise<T>): Promise<T | null> => { try { return await fn(); } catch { return null; } };
@@ -75,19 +88,26 @@ export async function pressing(period: Period, opts: { cutoffs?: 'personal' | 'f
     safe(() => patientZero(R, W)), safe(() => comeback(period)), safe(() => wildYear(period)), safe(() => outlook(period)), safe(() => roast(period)), safe(() => baseline(period.label)),
   ]);
   const cut = cutoffsFor(opts.cutoffs ?? 'personal', base);
+  const top1 = review.topArtists[0] ? review.topArtists[0].hours / Math.max(1, review.hours) : 0;
+  const [half, second, aft, o98, cast, stayed, between, day, forgotten] = await Promise.all([
+    safe(() => halfRecord(W)), safe(() => secondListen(period)), safe(() => afternoons(period)), safe(() => other98(W, top1)), safe(() => returningCast(W)),
+    safe(() => sceneStayed(R, W)), safe(() => betweenScenes(period)), safe(() => daytime(period)), safe(() => forgottenSingle(period)),
+  ]);
   const matrix = matrixFor({ review, depth, topShare: ts ?? 0, attention }, cut);
   const yoy = await safe(() => yearOverYear(period, { review, depth, atlas, topShare: ts ?? 0, attention, matrix }, cut));
   const playlists = (await safe(() => cardPlaylists(W, (ew ?? []).map((e) => e.trackId).filter(Boolean) as string[], pz ?? [], cb, wild))) ?? {};
   playlists.tracks = review.topTracks;
+  if (o98) playlists.other98 = o98.tracks;
+  if (aft?.[0]) playlists.afternoon = aft[0].tracks.filter((t) => t.trackId).map((t) => ({ trackId: t.trackId!, track: t.track, artistId: null, artist: t.artist, plays: 1, hours: 0, skipRate: 0 }));
   const wideArtists = ((await safe(() => query(`SELECT arg_max(artist_name, played_at) AS n, SUM(ms_played) / 3600000.0 AS h FROM plays_resolved ${W} AND artist_id IS NOT NULL GROUP BY artist_id ORDER BY h DESC LIMIT 100`))) ?? []).map((r) => ({ name: String(r.n), hours: num(r.h) }));
   const slug = /^\d{4}$/.test(period.label) ? period.label : period.from.slice(0, 7).replace('-', '');
   return {
     review, eras: erasR ?? [], depth: depth && depth.coverage >= 0.2 ? depth : null, atlas: atlas && atlas.countries > 0 ? atlas : null,
     scenes: scenes && scenes.top.length ? scenes : null, attention, sound: sound && sound.coverage >= 0.15 ? sound : null, weather,
-    words: words && words.words.length >= 4 ? words : null, awards: (aw ?? []).filter((a) => a.available && a.winner), topShare: ts ?? 0,
+    words: words && words.words.length >= 4 ? words : null, awards: (aw ?? []).filter((a) => a.available && a.winner && a.winner.name !== review.topArtists[0]?.artist && a.winner.name !== review.topTracks[0]?.track), topShare: ts ?? 0,
     earworms: ew ?? [], streak: streak && streak.days >= 3 ? streak : null, seasons: (seasons ?? []).filter((x) => x.artist).length >= 3 ? seasons! : [],
-    yoy, patientZero: pz ?? [], comeback: cb, wild, outlook: ol, roast: rs, playlists, wideArtists, baseline: base,
-    matrix, catalogue: `DC-${slug}-${matrix.code}`,
+    yoy, patientZero: pz ?? [], comeback: cb, wild, outlook: ol, roast: rs, playlists, wideArtists, baseline: base, half, second, afternoons: aft ?? [], other98: o98, cast, stayed, between, daytime: day, forgotten,
+    matrix, catalogue: `DC-${slug}-${matrix.code.replace(/\?/g, 'X')}`,
   };
 }
 
@@ -252,7 +272,7 @@ export const MATRIX_NAMES: Record<string, [string, string]> = {
   NDFM: ['The Midnight Loyalist', 'A small crew of deep cuts, shuffled into the small hours.'],
   NDWA: ['The Nocturnal Crate-Digger', 'New, obscure, front to back — and always after 11.'],
   NDWM: ['The Static Hunter', 'Turning the dial at 2 AM looking for the signal nobody else has.'],
-  NSFA: ['The Late Show', 'The big records, played whole, when the house is asleep.'],
+  NSFA: ['The Late Show', 'Well-known records, played whole, when the house is asleep.'],
   NSFM: ['The Night Shift', 'Familiar voices on rotation to keep the lights on.'],
   NSWA: ['The Insomniac Tourist', 'Every big album you hadn’t got to yet, after midnight.'],
   NSWM: ['The After-Hours DJ', 'Hits, from everywhere, mixed for the small hours.'],
@@ -260,7 +280,7 @@ export const MATRIX_NAMES: Record<string, [string, string]> = {
   LDFM: ['The Devoted Few', 'Your obscure favourites, on shuffle, all day.'],
   LDWA: ['The Crate-Digger', 'Records nobody’s heard of, played start to finish, by daylight.'],
   LDWM: ['The Scout', 'Always ahead of the algorithm, always moving on.'],
-  LSFA: ['The Classicist', 'The canon, played properly, in daylight.'],
+  LSFA: ['The Classicist', 'The well-known records, front to back, in daylight.'],
   LSFM: ['The Heavy Rotation', 'Your favourites are everybody’s favourites, and that’s fine.'],
   LSWA: ['The Grand Tour', 'One big record after another, never staying long.'],
   LSWM: ['The Open Window', 'Whatever’s playing, wherever it’s from, all day long.'],
@@ -271,28 +291,41 @@ export const FIXED_CUTOFFS: Cutoffs = { late: LATE_T, depth: DEPTH_T, top5: LOYA
 /** Personal cutoffs: the median of your own other full years, axis by axis. Needs ≥ 2 such years; otherwise fixed. */
 export function cutoffsFor(mode: 'personal' | 'fixed', base: Baseline | null): Cutoffs {
   if (mode === 'fixed' || !base) return FIXED_CUTOFFS;
-  return { late: base.median.late, depth: base.median.depth ?? DEPTH_T, top5: base.median.top5, album: base.median.album, personal: true, years: base.years };
+  const mine = { late: true, top5: true, depth: base.median.depth != null, album: base.median.album != null };
+  return { late: base.median.late, depth: base.median.depth ?? DEPTH_T, top5: base.median.top5, album: base.median.album ?? ALBUM_T, personal: true, years: base.years, mine };
 }
 
-export function matrixFor({ review, depth, topShare, attention }: { review: Pick<YearReview, 'lateShare' | 'newArtists' | 'artists'>; depth: Pick<PressingDepth, 'avg' | 'coverage'> | null; topShare: number; attention: Pick<PressingAttention, 'albumShare'> | null }, cut: Cutoffs = FIXED_CUTOFFS): Matrix {
+export type MatrixInput = { review: Pick<YearReview, 'lateShare' | 'artists'> & { plays?: number; newArtists?: number }; depth: Pick<PressingDepth, 'avg' | 'coverage'> | null; topShare: number; attention: (Pick<PressingAttention, 'albumShare'> & { sessions?: number }) | null };
+
+/** Each letter is a measured value against a cutoff, with the basis printed. When the evidence isn't there the
+ *  letter is '?' — never a fallback metric under the same letter, never a confident letter from a missing zero. */
+export function matrixFor({ review, depth, topShare, attention }: MatrixInput, cut: Cutoffs = FIXED_CUTOFFS): Matrix {
   const pct = (x: number) => `${Math.round(x * 100)}%`;
-  const vs = (v: string, t: string) => (cut.personal ? `${v} — your usual is ${t}` : `${v} (threshold ${t})`);
-  const ax = (id: MatrixAxis['id'], on: boolean, [a, b]: [string, string], [wa, wb]: [string, string], value: number, threshold: number, receipt: string): MatrixAxis =>
-    ({ id, letter: on ? a : b, word: on ? wa : wb, other: on ? wb : wa, value, threshold, receipt });
-  const time = ax('time', review.lateShare >= cut.late, ['N', 'L'], ['Nocturnal', 'Daylight'], review.lateShare, cut.late, vs(`${pct(review.lateShare)} of plays between 11 PM and 4 AM`, pct(cut.late)));
+  const mine = cut.mine ?? { late: cut.personal, depth: cut.personal, top5: cut.personal, album: cut.personal };
+  const vs = (personal: boolean, v: string, t: string) => (personal ? `${v} — your usual (median of ${cut.years} other years) is ${t}` : `${v} — fixed cutoff ${t}`);
+  const ax = (id: MatrixAxis['id'], known: boolean, on: boolean, [a, b]: [string, string], [wa, wb]: [string, string], value: number, threshold: number, receipt: string, basis: string): MatrixAxis =>
+    known ? { id, letter: on ? a : b, word: on ? wa : wb, other: on ? wb : wa, value, threshold, receipt, basis, known }
+          : { id, letter: '?', word: 'Unread', other: `${wa} or ${wb}`, value, threshold, receipt, basis, known };
+  const plays = review.plays ?? 1e9;
+  const time = ax('time', plays >= 50, review.lateShare >= cut.late, ['N', 'L'], ['Nocturnal', 'Daylight'], review.lateShare, cut.late,
+    plays >= 50 ? vs(mine.late, `${pct(review.lateShare)} of plays between 11 PM and 4 AM`, pct(cut.late)) : `only ${plays} plays — too few to call`, `share of plays, ${fmtInt0(plays)} plays`);
   const haveDepth = !!depth && depth.coverage >= 0.2;
-  const newRate = review.artists ? review.newArtists / review.artists : 0;
-  const depthAx = haveDepth
-    ? ax('depth', depth!.avg >= cut.depth, ['D', 'S'], ['Deep', 'Surface'], depth!.avg, cut.depth, vs(`your average artist ≈ ${fmtListeners(listenersAt(depth!.avg))} listeners`, `${fmtListeners(listenersAt(cut.depth))}`))
-    : ax('depth', newRate >= 0.35, ['D', 'S'], ['Deep', 'Surface'], newRate, 0.35, `${pct(newRate)} of artists new to you (threshold 35% — no popularity data yet)`);
-  const loyalty = ax('loyalty', topShare >= cut.top5, ['F', 'W'], ['Faithful', 'Wandering'], topShare, cut.top5, vs(`top 5 artists = ${pct(topShare)} of hours`, pct(cut.top5)));
+  const depthAx = ax('depth', haveDepth, haveDepth && depth!.avg >= cut.depth, ['D', 'S'], ['Deep-cut', 'Spotlight'], depth?.avg ?? 0, cut.depth,
+    haveDepth ? vs(mine.depth, `your hours went to artists averaging ≈ ${fmtListeners(listenersAt(depth!.avg))} Last.fm listeners`, fmtListeners(listenersAt(cut.depth))) : `popularity known for only ${pct(depth?.coverage ?? 0)} of hours — needs 20%`,
+    `hours-weighted Last.fm popularity, ${pct(depth?.coverage ?? 0)} of hours covered`);
+  const loyalty = ax('loyalty', review.artists >= 5, topShare >= cut.top5, ['F', 'W'], ['Faithful', 'Wandering'], topShare, cut.top5,
+    review.artists >= 5 ? vs(mine.top5, `top 5 artists = ${pct(topShare)} of hours`, pct(cut.top5)) : `only ${review.artists} artists — too few to call`, `share of hours, ${fmtInt0(review.artists)} artists`);
+  const sessions = attention?.sessions ?? (attention ? 1e9 : 0);
   const al = attention?.albumShare ?? 0;
-  const form = ax('form', al >= cut.album, ['A', 'M'], ['Album', 'Mixtape'], al, cut.album, vs(`${pct(al)} of sessions were album rides or deep dives`, pct(cut.album)));
+  const form = ax('form', sessions >= 10, al >= cut.album, ['A', 'M'], ['Album', 'Mixtape'], al, cut.album,
+    sessions >= 10 ? vs(mine.album, `${pct(al)} of sessions were album rides or deep dives`, pct(cut.album)) : `${sessions} sessions of 3+ tracks — needs 10`, `share of sessions, ${fmtInt0(sessions)} sessions`);
   const axes = [time, depthAx, loyalty, form];
   const code = axes.map((a) => a.letter).join('');
-  const [name, line] = MATRIX_NAMES[code] ?? ['The Listener', ''];
-  return { code, name, line, axes, personal: cut.personal };
+  const unread = axes.filter((a) => !a.known);
+  const [name, line] = unread.length ? ['Not fully pressed', `Not enough evidence yet for ${unread.map((a) => a.id === 'time' ? 'time of day' : a.id === 'form' ? 'albums vs mixtapes' : a.id).join(' or ')} — those letters read “?”.`] : MATRIX_NAMES[code] ?? ['The Listener', ''];
+  return { code, name, line, axes, personal: cut.personal && axes.some((a, i) => a.known && [mine.late, mine.depth, mine.top5, mine.album][i]) };
 }
+const fmtInt0 = (n: number) => (n >= 1e9 ? '?' : n.toLocaleString('en-US'));
 
 async function yearOverYear(p: Period, now: { review: YearReview; depth: PressingDepth | null; atlas: PressingAtlas | null; topShare: number; attention: PressingAttention | null; matrix: Matrix }, cut: Cutoffs): Promise<{ now: YoySide; then: YoySide } | null> {
   const prev = previousPeriod(p);

@@ -78,7 +78,7 @@ export function duetCard(me: FriendCard, them: FriendCard, d: Duet): CardSpec {
     t(g, me.who, M, 300, 44, SERIF, C.amber, 'left', W / 2 - M); t(g, them.who, W - M, 300, 44, SERIF, C.coral, 'right', W / 2 - M);
     t(g, me.name, M, 345, 26, SANS, C.dust, 'left', W / 2 - M); t(g, them.name, W - M, 345, 26, SANS, C.dust, 'right', W / 2 - M);
     t(g, `${Math.round(d.overlap * 100)}%`, W / 2, 1050, 170, SERIF, C.cream, 'center');
-    t(g, 'in sync', W / 2, 1110, 30, MONO, C.dust, 'center');
+    t(g, 'similarity among our top 100 artists', W / 2, 1110, 28, MONO, C.dust, 'center');
     t(g, `${d.sameLetters}/4 letters · ${d.shared.length} artists · ${d.sharedCountries} countries in common`, W / 2, 1160, 26, MONO, C.dust, 'center');
     let yy = 1290;
     if (d.shared.length) { t(g, 'You meet at', M, yy, 30, SANS, C.dust); t(g, d.shared.slice(0, 3).join(' · '), M, yy + 65, 48, SERIF, C.cream); yy += 150; }
@@ -86,5 +86,44 @@ export function duetCard(me: FriendCard, them: FriendCard, d: Duet): CardSpec {
     t(g, `${them.who} should play you`, M, yy, 30, SANS, C.coral); t(g, d.recommendToMe.join(' · ') || '—', M, yy + 60, 42, SERIF, C.cream);
     g.strokeStyle = C.line; g.lineWidth = 2; g.beginPath(); g.moveTo(M, H - 140); g.lineTo(W - M, H - 140); g.stroke();
     t(g, `${me.catalogue} × ${them.catalogue}`, M, H - 85, 22, MONO, C.dust); t(g, `${fmtInt(me.hours)} h · ${fmtInt(them.hours)} h`, W - M, H - 85, 22, MONO, C.dust, 'right');
+  } };
+}
+
+// ── Three-record swap ─────────────────────────────────────────────────────────────────────────────
+// You pick three songs and an optional "play this if…" line each. Your friend's app checks every pick against
+// their whole local archive — so a wide listener can recommend well even when top-100 lists barely overlap.
+export type SwapPick = { trackId: string | null; track: string; artist: string; note: string };
+export type SwapFile = { v: 1; app: 'deep-cuts-swap'; who: string; label: string; picks: SwapPick[] };
+export type SwapMatch = SwapPick & { yourPlays: number; yourLast: string | null; artistPlays: number };
+
+export function swapFile(who: string, label: string, picks: SwapPick[]): SwapFile {
+  return { v: 1, app: 'deep-cuts-swap', who: who.trim() || 'A friend', label, picks: picks.slice(0, 3).map((x) => ({ ...x, note: x.note.slice(0, 140) })) };
+}
+export function parseSwap(text: string): SwapFile {
+  const j = JSON.parse(text) as Partial<SwapFile>;
+  if (j?.app !== 'deep-cuts-swap' || j.v !== 1 || !Array.isArray(j.picks)) throw new Error('That isn’t a Deep Cuts swap file.');
+  const s = (x: unknown, n = 120) => String(x ?? '').slice(0, n);
+  return { v: 1, app: 'deep-cuts-swap', who: s(j.who, 40) || 'A friend', label: s(j.label, 30), picks: j.picks.slice(0, 3).map((x) => ({ trackId: x.trackId ? s(x.trackId, 80) : null, track: s(x.track), artist: s(x.artist), note: s(x.note, 140) })) };
+}
+
+export function swapCard(f: SwapFile, matches: SwapMatch[]): CardSpec {
+  const W = 1080, H = 1920, M = 90, SERIF = 'Fraunces, Georgia, serif', SANS = 'Outfit, system-ui, sans-serif', MONO = '"IBM Plex Mono", ui-monospace, monospace';
+  const t = (g: CanvasRenderingContext2D, s: string, x: number, y: number, size: number, fam: string, color: string, max = W - 2 * M, style = '') => {
+    g.font = `${style}${fam === SANS ? 300 : 400} ${size}px ${fam}`; g.fillStyle = color; let v = s; while (v.length > 1 && g.measureText(v).width > max) v = v.slice(0, -2) + '…'; g.fillText(v, x, y);
+  };
+  return { id: 'swap', side: 'D', title: `Three from ${f.who}`, w: W, h: H, draw: (g) => {
+    g.fillStyle = C.ink; g.fillRect(0, 0, W, H);
+    t(g, 'THE PRESSING · THREE-RECORD SWAP', M, 120, 26, MONO, C.dust);
+    t(g, `Three records`, M, 300, 90, SERIF, C.cream); t(g, `from ${f.who}`, M, 400, 90, SERIF, C.coral);
+    let yy = 520;
+    matches.forEach((m, i) => {
+      g.beginPath(); g.roundRect(M, yy, W - 2 * M, 380, 28); g.fillStyle = C.surface; g.fill();
+      t(g, `0${i + 1}`, M + 40, yy + 70, 30, MONO, C.amber);
+      t(g, m.track, M + 40, yy + 150, 62, SERIF, C.cream, W - 2 * M - 80);
+      t(g, m.artist, M + 40, yy + 200, 32, SANS, C.dust, W - 2 * M - 80);
+      if (m.note) t(g, `“${m.note}”`, M + 40, yy + 265, 32, SERIF, C.coral, W - 2 * M - 80, 'italic ');
+      t(g, m.yourPlays ? `you've played it ${m.yourPlays}× · last ${m.yourLast}` : m.artistPlays ? `new song — you know the artist (${m.artistPlays} plays)` : 'completely new to you', M + 40, yy + 335, 26, MONO, m.yourPlays ? C.dust : C.moss, W - 2 * M - 80);
+      yy += 410;
+    });
   } };
 }
