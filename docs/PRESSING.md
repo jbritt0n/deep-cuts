@@ -42,3 +42,33 @@ Tests: `src/lib/__tests__/pressing.test.ts`. Smoke test: `npx tsx scripts/smoke-
 - Atlas showed a MusicBrainz area ("London") or `null` as a country name. Names now come from the ISO code, the same as on the Atlas page.
 - Matrix letters overlapped.
 - Cutoffs retuned after a real record came out as L·S·W·M on every axis.
+
+## v2.2
+
+**New cards**
+
+| Card | Source | Shown when |
+|---|---|---|
+| Patient zero | first play of each scene that is new this period, plus the track that started it | a new scene with ≥ 1 h |
+| The comeback | longest gap (≥ 180 days) before an artist returned in this period | ≥ 5 plays after the return |
+| Heard in the wild | `wild_plays` in the period; captured songs you streamed 3+ times afterwards | any captures |
+| Then vs now | the same span just before (a year, or e.g. the 365 days before); matrix code, hours, artists, depth, countries | the earlier span has ≥ 10 h |
+| Bonus track: forecast | `fronts()` as of the period end: warm and cold fronts | any warm front |
+| Back cover: roast | `roastReceipts('medium')` for the period, top 3 lines | **off by default**; tick it under Arrange cards |
+| Duet | a friend's code file (see below) | after you import one |
+
+**Cutoffs, "vs my years" (the default).** Each matrix letter is compared with the median of your own other full calendar years, each with ≥ 50 h of listening. You need at least 2 such years; otherwise the fixed cutoffs apply. Toggle at the top right. The receipts say "your usual is …".
+
+**Sharing**
+- **Playlist from this card:** Top tracks, Earworms, Seasons, The deep end (artists under 50k listeners), Atlas (one song per country), Weather (rainy days), Patient zero, Comeback and Wild each carry a track list (`Pressing.playlists`).
+- **Square cards (1080²):** single-fact cards for feeds (`buildSquares`).
+- **Make video** (`pressingVideo.ts`): MediaRecorder, MP4/H.264 where the engine supports it (WebView2 and Chromium do), otherwise WebM. About 3.7 s per card, recorded in real time.
+- **Arrange cards:** show, hide and reorder cards; this applies to the story, the video and the exports. Saved in localStorage.
+- **Compare codes with a friend** (`pressingFriend.ts`): *Export my code* writes JSON containing the code, its four numbers, top 100 artists by hours, countries and scenes (no plays). *Import* validates and clips the file, then builds the duet card:
+  - how in sync you are (cosine of artist-hours), shared letters, artists and countries
+  - recommendations both ways
+- **HTML Explore tab:** a hoverable world map, the 24-hour clock, and "mixtapes from the cards" with links to Spotify.
+
+**Other changes**
+- **Monthly:** the Monthly… picker covers the last 12 months. *Then vs now* becomes "vs last month".
+- **Southern hemisphere:** seasons flip when the weather location is south of the equator.

@@ -6,6 +6,28 @@
 import { C } from './theme';
 import { SHAPE_LABELS, fmtHours, fmtInt } from './format';
 import { fmtListeners, listenersAt, type Pressing } from './pressingQueries';
+import { countryName } from './originQueries';
+import world from '@/assets/world-110m.json';
+
+const WORLD = world as { width: number; height: number; sphere: string; paths: Record<string, string> };
+
+/** Live, hoverable versions of the map and the clock — the parts of the story that reward poking at. */
+function explore(p: Pressing): string {
+  const parts: string[] = [];
+  if (p.atlas) {
+    const hours = new Map(p.atlas.all.map((c) => [c.country, c.hours])); const total = p.atlas.all.reduce((s, c) => s + c.hours, 0) || 1;
+    const maxL = Math.log1p(Math.max(...p.atlas.all.map((c) => c.hours), 1));
+    const paths = Object.entries(WORLD.paths).map(([cc, d]) => { const h = hours.get(cc); const o = h ? (0.22 + 0.78 * Math.log1p(h) / maxL).toFixed(2) : '0';
+      return `<path d="${d}" class="${h ? 'on' : ''}" style="${h ? `fill-opacity:${o}` : ''}"><title>${esc(countryName(cc))}${h ? ` — ${fmtHours(h)} · ${pct(h / total)}` : ' — nothing yet'}</title></path>`; }).join('');
+    parts.push(`<section class="ex"><h3>Atlas — ${p.atlas.countries} countries · hover a country</h3><svg viewBox="0 0 ${WORLD.width} ${WORLD.height}" class="map"><path d="${WORLD.sphere}" class="sea"/>${paths}</svg></section>`);
+  }
+  const max = Math.max(...p.review.clock.map((c) => c.hours), 0.01);
+  const hr = (h: number) => (h === 0 ? '12 AM' : h === 12 ? '12 PM' : h < 12 ? `${h} AM` : `${h - 12} PM`);
+  parts.push(`<section class="ex"><h3>Your clock · hover an hour</h3><div class="clock">${p.review.clock.map((c) => `<i title="${hr(c.hour)} — ${fmtHours(c.hours)}" class="${c.hour >= 23 || c.hour < 4 ? 'late' : ''}" style="height:${Math.max(2, (c.hours / max) * 100).toFixed(1)}%"></i>`).join('')}</div><div class="ticks"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>11 PM</span></div></section>`);
+  const lists = Object.entries({ 'Top tracks': p.playlists.tracks, Earworms: p.playlists.earworms, 'One song per country': p.playlists.atlas, 'Rainy days': p.playlists.weather, 'Deepest cuts': p.playlists.deepest }).filter(([, v]) => v?.length);
+  if (lists.length) parts.push(`<section class="ex"><h3>Mixtapes from the cards · click a song to open it in Spotify</h3><div class="mix">${lists.map(([k, v]) => `<div><h4>${esc(k)}</h4><ol>${v!.filter((t) => !t.trackId.startsWith('local:')).slice(0, 15).map((t) => `<li><a href="https://open.spotify.com/track/${esc(t.trackId.replace(/^spotify:track:/, ''))}" target="_blank" rel="noopener">${esc(t.track)}</a> <span>${esc(t.artist)}</span></li>`).join('')}</ol></div>`).join('')}</div></section>`);
+  return parts.join('');
+}
 
 export type EmbeddedCard = { id: string; title: string; side: string; file: string; dataUrl: string; w: number; h: number };
 
@@ -31,7 +53,12 @@ export function linerNotes(p: Pressing): { h: string; items: string[] }[] {
   if (p.words) out.push({ h: p.words.distinctive ? 'Words (sung more than usual)' : 'Words', items: [p.words.words.map((w) => w.text).join(' · ')] });
   if (y.keptDiscoveries.length || y.droppedDiscoveries.length) out.push({ h: 'Discoveries', items: [`Stuck: ${y.keptDiscoveries.map((d) => d.artist).join(', ') || '—'}`, `Faded: ${y.droppedDiscoveries.map((d) => d.artist).join(', ') || '—'}`] });
   if (p.awards.length) out.push({ h: 'Superlatives', items: p.awards.map((a) => `${a.title}: ${a.winner!.name} — ${a.winner!.stat}`) });
-  out.push({ h: `Matrix code ${p.matrix.code} — ${p.matrix.name}`, items: [p.matrix.line, ...p.matrix.axes.map((a) => `${a.letter} ${a.word}: ${a.receipt}`)] });
+  if (p.yoy) out.push({ h: `${p.yoy.then.label} → ${p.yoy.now.label}`, items: [`${p.yoy.then.code} ${p.yoy.then.name} → ${p.yoy.now.code} ${p.yoy.now.name}`, `Hours ${fmtInt(p.yoy.then.hours)} → ${fmtInt(p.yoy.now.hours)} · artists ${fmtInt(p.yoy.then.artists)} → ${fmtInt(p.yoy.now.artists)}`, `Headliner ${p.yoy.then.topArtist ?? '—'} → ${p.yoy.now.topArtist ?? '—'}`] });
+  if (p.patientZero.length) out.push({ h: 'Patient zero', items: p.patientZero.map((z) => `${z.label}: “${z.track}” — ${z.artist}, ${z.day}`) });
+  if (p.comeback) out.push({ h: 'The comeback', items: [`${p.comeback.artist} — back on ${p.comeback.returned} after ${fmtInt(p.comeback.gapDays)} days; ${p.comeback.plays} plays since`] });
+  if (p.wild) out.push({ h: 'Heard in the wild', items: [`${fmtInt(p.wild.captures)} captures · ${fmtInt(p.wild.songs)} songs · ${fmtInt(p.wild.neverStreamed)} never streamed`, ...p.wild.kept.map((k) => `${k.track} — ${k.artist}: caught ${k.heard}, ${k.plays} plays since`)] });
+  if (p.outlook) out.push({ h: 'Forecast: rising', items: p.outlook.warm.map((f) => `${f.label} (${f.kind}) — ${f.ratio.toFixed(1)}× your recent share`) });
+  out.push({ h: `Matrix code ${p.matrix.code} — ${p.matrix.name}`, items: [p.matrix.line, ...(p.matrix.personal ? [`Read against your own ${p.baseline?.years ?? ''} other years`] : []), ...p.matrix.axes.map((a) => `${a.letter} ${a.word}: ${a.receipt}`)] });
   return out.filter((s) => s.items.length);
 }
 
@@ -63,15 +90,21 @@ nav button[aria-pressed=true]{background:var(--amber);color:var(--ink);border-co
 #notes h3{font:400 13px ui-monospace,monospace;color:var(--amber);letter-spacing:.06em;text-transform:uppercase;margin:0 0 8px}
 #notes ul{margin:0;padding:0;list-style:none}#notes li{padding:4px 0;border-bottom:1px solid var(--line)}
 footer{text-align:center;color:var(--dust);font:12px ui-monospace,monospace;padding:30px}
+#explore{max-width:1100px;margin:0 auto;padding:0 20px 60px}.ex{margin-bottom:40px}.ex h3{font:400 13px ui-monospace,monospace;color:var(--amber);letter-spacing:.06em;text-transform:uppercase}
+.map{width:100%;height:auto}.map path{fill:var(--cream);fill-opacity:.07;stroke:var(--ink);stroke-width:.5}.map path.on{fill:var(--amber)}.map path:hover{stroke:var(--cream);stroke-width:1.2}.map .sea{fill:var(--cream);fill-opacity:.03;stroke:none}
+.clock{display:flex;align-items:flex-end;gap:4px;height:220px}.clock i{flex:1;background:var(--amber);border-radius:4px 4px 0 0;opacity:.85}.clock i.late{background:#9b8cff}.clock i:hover{opacity:1;outline:1px solid var(--cream)}
+.ticks{display:flex;justify-content:space-between;font:11px ui-monospace,monospace;color:var(--dust);margin-top:6px}
+.mix{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:24px}.mix h4{margin:0 0 6px;font-weight:400}.mix ol{margin:0;padding-left:22px}.mix li{padding:3px 0}.mix a{color:var(--cream)}.mix span{color:var(--dust);font-size:13px}
 [hidden]{display:none!important}
 </style></head><body>
 <header><span>THE PRESSING · <b>${esc(p.review.label)}</b> · ${esc(p.catalogue)}</span>
-<nav><button data-v="story" aria-pressed="true">Story</button> <button data-v="sheet" aria-pressed="false">Contact sheet</button> <button data-v="notes" aria-pressed="false">Liner notes</button></nav></header>
+<nav><button data-v="story" aria-pressed="true">Story</button> <button data-v="sheet" aria-pressed="false">Contact sheet</button> <button data-v="explore" aria-pressed="false">Explore</button> <button data-v="notes" aria-pressed="false">Liner notes</button></nav></header>
 <main>
 <div id="story" aria-live="polite"><div class="bars">${story.map(() => '<i><b></b></i>').join('')}</div>
 <div class="tap l" aria-label="Previous"></div><div class="tap r" aria-label="Next"></div>
 <img id="cur" alt=""><a class="dl" id="dl" download>save card ↓</a></div>
 <div id="sheet" hidden><div class="grid">${cards.map((c, k) => `<figure><img data-k="${k}" alt="${esc(c.title)}"><figcaption><span>${esc(c.side === 'S' ? 'Sleeve' : c.side === 'R' ? 'Run-out' : c.side)} · ${esc(c.title)}</span><a data-k="${k}" download="${esc(c.file.replace(/\.png$/, '.jpg'))}">save ↓</a></figcaption></figure>`).join('')}</div></div>
+<div id="explore" hidden>${explore(p)}</div>
 <div id="notes" hidden>${notes}</div>
 </main>
 <footer>Made with Deep Cuts · computed on your own computer from your own listening · ${new Date().toISOString().slice(0, 10)}</footer>
@@ -84,7 +117,7 @@ function tick(now){if(!paused&&!document.getElementById('story').hidden){var f=(
 document.querySelector('.tap.l').onclick=function(){show(i-1)};document.querySelector('.tap.r').onclick=function(){show(i+1)};
 var st=document.getElementById('story');st.addEventListener('pointerdown',function(){paused=true});['pointerup','pointerleave','pointercancel'].forEach(function(e){st.addEventListener(e,function(){paused=false})});
 document.addEventListener('keydown',function(e){if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();show(i+1)}if(e.key==='ArrowLeft')show(i-1)});
-[].forEach.call(document.querySelectorAll('nav button'),function(b){b.onclick=function(){['story','sheet','notes'].forEach(function(v){document.getElementById(v).hidden=v!==b.dataset.v});[].forEach.call(document.querySelectorAll('nav button'),function(x){x.setAttribute('aria-pressed',String(x===b))});if(b.dataset.v==='story')show(i);}});
+[].forEach.call(document.querySelectorAll('nav button'),function(b){b.onclick=function(){['story','sheet','explore','notes'].forEach(function(v){document.getElementById(v).hidden=v!==b.dataset.v});[].forEach.call(document.querySelectorAll('nav button'),function(x){x.setAttribute('aria-pressed',String(x===b))});if(b.dataset.v==='story')show(i);}});
 show(0);raf=requestAnimationFrame(tick);})();
 </script></body></html>`;
 }

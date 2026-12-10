@@ -11,7 +11,8 @@ import world from '@/assets/world-110m.json';
 
 const WORLD = world as { width: number; height: number; sphere: string; paths: Record<string, string> };
 
-export type CardSpec = { id: string; side: 'A' | 'B' | 'R' | 'S'; title: string; w: number; h: number; draw: (g: CanvasRenderingContext2D, art: ArtMap) => void };
+/** playlist: key into Pressing.playlists; optional: hidden until picked (e.g. the roast). */
+export type CardSpec = { id: string; side: 'A' | 'B' | 'R' | 'S' | 'D' | 'Q'; title: string; w: number; h: number; playlist?: string; optional?: boolean; draw: (g: CanvasRenderingContext2D, art: ArtMap) => void };
 type ArtMap = Map<string, HTMLImageElement>;
 
 const SERIF = 'Fraunces, Georgia, serif', SANS = 'Outfit, system-ui, sans-serif', MONO = '"IBM Plex Mono", ui-monospace, monospace';
@@ -97,7 +98,7 @@ export function buildCards(p: Pressing): CardSpec[] {
   const y = p.review, cards: CardSpec[] = [];
   // each card's number on its side (A1, A2… B1…), captured when it is added and read while it draws
   let cur = '1'; const count = { A: 0, B: 0 };
-  const add = (side: 'A' | 'B') => (id: string, title: string, draw: CardSpec['draw']) => { const idx = String(++count[side]); cards.push({ id, side, title, w: W, h: H, draw: (g, a) => { cur = idx; draw(g, a); } }); };
+  const add = (side: 'A' | 'B') => (id: string, title: string, draw: CardSpec['draw'], meta: Partial<CardSpec> = {}) => { const idx = String(++count[side]); cards.push({ id, side, title, w: W, h: H, ...meta, draw: (g, a) => { cur = idx; draw(g, a); } }); };
   const A = add('A'), B = add('B'); const n = () => cur;
   const hoursLabel = y.hours >= 10 ? `${fmtInt(y.hours)} hours` : fmtHours(y.hours);
 
@@ -399,6 +400,84 @@ export function buildCards(p: Pressing): CardSpec[] {
     });
   });
 
+  // Patient zero — the first track of every new scene
+  if (p.patientZero.length) B('patientzero', 'Patient zero', (g) => {
+    frame(g, p, 'B', n(), 'Where each new obsession started');
+    const n0 = p.patientZero.length, slot = Math.min(380, 1400 / n0); let yy = 300;
+    p.patientZero.forEach((z, i) => {
+      text(g, `${fmtDay(z.day).toUpperCase()} · PATIENT ZERO FOR`, M, yy + 34, 26, MONO, C.dust);
+      text(g, z.label, M, yy + 120, n0 <= 3 ? 84 : 66, SERIF, [C.amber, C.moss, C.coral, C.violet][i % 4], { max: W - 2 * M });
+      const y2 = fitText(g, `“${z.track}”`, M, yy + 140, W - 2 * M, n0 <= 3 ? 54 : 44, SERIF, 2, C.cream, 32);
+      text(g, `${z.artist} → ${fmtHours(z.hours)} of ${z.label} since`, M, y2 + 26, 28, MONO, C.dust, { max: W - 2 * M });
+      yy += slot; if (i < n0 - 1) { g.strokeStyle = C.line; g.lineWidth = 2; g.beginPath(); g.moveTo(M, yy - 20); g.lineTo(W - M, yy - 20); g.stroke(); }
+    });
+  });
+
+  // The comeback
+  if (p.comeback) B('comeback', 'The comeback', (g) => {
+    const c = p.comeback!;
+    frame(g, p, 'B', n(), 'The comeback');
+    const yrs = c.gapDays / 365;
+    text(g, yrs >= 1.5 ? `${yrs.toFixed(yrs >= 10 ? 0 : 1)}` : String(Math.round(c.gapDays / 30)), M, 520, 300, SERIF, C.cream);
+    font(g, 300, SERIF); const w0 = g.measureText(yrs >= 1.5 ? `${yrs.toFixed(yrs >= 10 ? 0 : 1)}` : String(Math.round(c.gapDays / 30))).width;
+    text(g, yrs >= 1.5 ? 'years' : 'months', M + w0 + 30, 520, 70, SERIF, C.amber);
+    text(g, 'of silence, then you came back to', M, 600, 36, SANS, C.dust, { weight: 300 });
+    let yy = fitText(g, c.artist, M, 640, W - 2 * M, 130, SERIF, 3);
+    // the gap drawn as a broken groove
+    const y2 = yy + 120; g.lineWidth = 10; g.lineCap = 'round';
+    g.strokeStyle = C.dust; g.beginPath(); g.moveTo(M, y2); g.lineTo(M + 140, y2); g.stroke();
+    g.setLineDash([2, 22]); g.strokeStyle = alpha(C.cream, 0.3); g.beginPath(); g.moveTo(M + 170, y2); g.lineTo(W - M - 230, y2); g.stroke(); g.setLineDash([]);
+    g.strokeStyle = C.amber; g.beginPath(); g.moveTo(W - M - 200, y2); g.lineTo(W - M, y2); g.stroke(); g.lineCap = 'butt';
+    text(g, fmtDay(c.lastBefore) + ` ’${c.lastBefore.slice(2, 4)}`, M, y2 + 60, 26, MONO, C.dust);
+    text(g, fmtDay(c.returned) + ` ’${c.returned.slice(2, 4)}`, W - M, y2 + 60, 26, MONO, C.amber, { align: 'right' });
+    yy = y2 + 200;
+    text(g, `${fmtInt(c.plays)} plays since you came back`, M, yy, 54, SERIF, C.cream);
+  });
+
+  // Heard in the wild
+  if (p.wild) B('wild', 'Heard in the wild', (g) => {
+    const w = p.wild!;
+    frame(g, p, 'B', n(), 'Heard in the wild');
+    text(g, fmtInt(w.captures), M, 470, 230, SERIF, C.cream);
+    text(g, `songs caught playing around you · ${fmtInt(w.songs)} different ones`, M, 535, 32, SANS, C.dust, { weight: 300, max: W - 2 * M });
+    text(g, `${fmtInt(w.neverStreamed)} you’ve never streamed yourself`, M, 600, 34, SANS, C.amber, { weight: 300 });
+    let yy = 720;
+    if (w.kept.length) {
+      text(g, 'Heard it out there — then made it yours', M, yy, 34, SANS, C.dust, { weight: 300 });
+      w.kept.forEach((k) => { text(g, k.track, M, yy + 120, 72, SERIF, C.cream, { max: W - 2 * M }); text(g, `${k.artist} · caught ${fmtDay(k.heard)} · ${k.plays} plays since`, M, yy + 175, 28, MONO, C.moss, { max: W - 2 * M }); yy += 190; });
+    } else text(g, 'None of them crossed over into your record — yet.', M, yy + 60, 40, SERIF, C.cream, { max: W - 2 * M });
+  });
+
+  // Year over year
+  if (p.yoy) B('yoy', 'Then vs now', (g) => {
+    const { now, then } = p.yoy!;
+    frame(g, p, 'B', n(), `${then.label === 'the period before' ? 'The period before' : then.label} → ${now.label}`);
+    const L = M, Rx = W / 2 + 30, cw = W / 2 - M - 30;
+    text(g, then.code, L, 430, 150, SERIF, C.dust); text(g, now.code, Rx, 430, 150, SERIF, C.amber);
+    text(g, then.name, L, 490, 30, SERIF, C.dust, { max: cw }); text(g, now.name, Rx, 490, 30, SERIF, C.cream, { max: cw });
+    const rows: [string, string, string, number, number][] = [
+      ['HOURS', fmtInt(then.hours), fmtInt(now.hours), then.hours, now.hours],
+      ['ARTISTS', fmtInt(then.artists), fmtInt(now.artists), then.artists, now.artists],
+      ['NEW TO YOU', fmtInt(then.newArtists), fmtInt(now.newArtists), then.newArtists, now.newArtists],
+      ...(then.listeners != null && now.listeners != null ? [['AVG ARTIST AUDIENCE', fmtListeners(then.listeners), fmtListeners(now.listeners), -then.listeners, -now.listeners] as [string, string, string, number, number]] : []),
+      ...(then.countries != null && now.countries != null ? [['COUNTRIES', String(then.countries), String(now.countries), then.countries, now.countries] as [string, string, string, number, number]] : []),
+    ];
+    let yy = 600;
+    rows.forEach(([k, a, b, va, vb]) => {
+      text(g, k, L, yy, 22, MONO, C.dust);
+      text(g, a, L, yy + 70, 60, SERIF, C.dust);
+      text(g, b, Rx, yy + 70, 60, SERIF, C.cream);
+      const up = vb > va * 1.03, down = vb < va * 0.97;
+      text(g, up ? '▲' : down ? '▼' : '=', W / 2 - 15, yy + 62, 34, SANS, up ? C.moss : down ? C.coral : C.dust, { align: 'center' });
+      yy += 140;
+    });
+    text(g, 'HEADLINER', L, yy + 10, 22, MONO, C.dust);
+    text(g, then.topArtist ?? '—', L, yy + 70, 40, SERIF, C.dust, { max: cw }); text(g, now.topArtist ?? '—', Rx, yy + 70, 40, SERIF, C.cream, { max: cw });
+    const changed = [...now.code].filter((ch, i) => ch !== then.code[i]).length;
+    text(g, changed ? `${changed} letter${changed === 1 ? '' : 's'} of your code changed.` : 'Same code. Consistent.', L, Math.min(yy + 190, 1700), 38, SANS, C.amber, { weight: 300 });
+    void cw;
+  });
+
   // Run-out groove — the matrix code
   cards.push({ id: 'matrix', side: 'R', title: 'Matrix code', w: W, h: H, draw: (g) => {
     const m = p.matrix;
@@ -411,6 +490,36 @@ export function buildCards(p: Pressing): CardSpec[] {
     yy = Math.max(yy + 60, 1150);
     text(g, 'THE RECEIPTS', M, yy, 26, MONO, C.amber); yy += 30;
     m.axes.forEach((ax) => { yy = fitText(g, `${ax.letter} — ${ax.receipt}`, M, yy, W - 2 * M, 30, MONO, 2, C.dust, 24) + 30; });
+  } });
+
+  // Bonus track — the forecast for next year
+  if (p.outlook) cards.push({ id: 'outlook', side: 'R', title: 'Next year', w: W, h: H, draw: (g) => {
+    const o = p.outlook!;
+    frame(g, p, 'R', '+', 'Bonus track: the forecast');
+    text(g, 'Rising into', M, 340, 50, SERIF, C.dust);
+    text(g, /^\d{4}$/.test(y.label) ? String(Number(y.label) + 1) : 'what comes next', M, 470, 140, SERIF, C.cream);
+    let yy = 560;
+    o.warm.forEach((f, i) => {
+      rr(g, M, yy, W - 2 * M, 190, 24); g.fillStyle = alpha(C.amber, 0.1 + 0.05 * (3 - i)); g.fill();
+      text(g, f.kind === 'scene' ? 'SCENE' : 'ARTIST', M + 36, yy + 52, 22, MONO, C.amber);
+      text(g, f.label, M + 36, yy + 125, 60, SERIF, C.cream, { max: W - 2 * M - 260 });
+      text(g, `${f.ratio >= 10 ? '10+' : f.ratio.toFixed(1)}×`, W - M - 36, yy + 125, 64, SERIF, C.amber, { align: 'right' });
+      yy += 215;
+    });
+    if (o.cold.length) text(g, `Cooling: ${o.cold.map((c) => c.label).join(' · ')}`, M, Math.min(yy + 40, 1640), 30, SANS, C.dust, { weight: 300, max: W - 2 * M });
+    text(g, `last 4 weeks vs the 12 before · as of ${fmtDay(o.asOf)}`, M, 1720, 22, MONO, C.dust, { max: W - 2 * M });
+  } });
+
+  // Back cover — the roast (optional; off until you pick it)
+  if (p.roast) cards.push({ id: 'roast', side: 'R', title: 'Roast', w: W, h: H, optional: true, draw: (g) => {
+    frame(g, p, 'R', '☠', 'Back cover: the roast');
+    text(g, 'Your record', M, 340, 60, SERIF, C.dust); text(g, 'has notes.', M, 440, 110, SERIF, C.coral);
+    let yy = 560;
+    p.roast!.lines.forEach((l) => {
+      yy = fitText(g, l.line, M, yy, W - 2 * M, 54, SERIF, 4, C.cream, 34);
+      yy = fitText(g, l.receipt, M, yy + 5, W - 2 * M, 24, MONO, 2, C.dust, 20) + 70;
+    });
+    text(g, 'every line is a fact from your record · medium heat', M, 1720, 22, MONO, C.dust);
   } });
 
   // Sleeve — the summary, feed-sized
@@ -431,7 +540,32 @@ export function buildCards(p: Pressing): CardSpec[] {
     text(g, p.matrix.name, M + cw2 + 40, 1135, 40, SERIF, C.cream, { max: w - 2 * M - cw2 - 40 });
     text(g, p.matrix.axes.map((a) => a.word).join(' · '), M + cw2 + 40, 1180, 24, MONO, C.dust, { max: w - 2 * M - cw2 - 40 });
   } });
+  const PL: Record<string, string> = { tracks: 'tracks', earworms: 'earworms', seasons: 'seasons', depth: 'deepest', atlas: 'atlas', weather: 'weather', patientzero: 'patientzero', comeback: 'comeback', wild: 'wild' };
+  for (const c of cards) { const k = PL[c.id]; if (k && p.playlists[k]?.length) c.playlist = k; }
   return cards;
+}
+
+/** 1080×1080 one-fact cards for feeds. */
+export function buildSquares(p: Pressing): CardSpec[] {
+  const y = p.review, S = 1080, out: CardSpec[] = [];
+  const sq = (id: string, kicker: string, big: string, sub: string, color = C.amber) => out.push({ id: `sq-${id}`, side: 'Q', title: kicker, w: S, h: S, draw: (g) => {
+    g.fillStyle = C.ink; g.fillRect(0, 0, S, S);
+    for (let r = 120; r < 900; r += 9) { g.beginPath(); g.arc(S * 1.02, S * 1.02, r, 0, Math.PI * 2); g.strokeStyle = alpha(C.cream, r % 63 < 9 ? 0.05 : 0.022); g.lineWidth = 1; g.stroke(); }
+    text(g, `THE PRESSING · ${y.label.toUpperCase()}`, M, 120, 24, MONO, C.dust);
+    text(g, kicker, M, 400, 40, SANS, C.dust, { weight: 300, max: S - 2 * M });
+    const yy = fitText(g, big, M, 430, S - 2 * M, 170, SERIF, 3, C.cream, 60);
+    fitText(g, sub, M, yy + 20, S - 2 * M, 40, SANS, 3, color, 28);
+    text(g, p.catalogue, M, S - 80, 22, MONO, C.dust); text(g, 'deep cuts', S - M, S - 80, 22, MONO, C.dust, { align: 'right' });
+  } });
+  sq('hours', 'This year I listened to', `${fmtInt(y.hours)} hours`, `${fmtInt(y.artists)} artists · ${fmtInt(y.newArtists)} new`);
+  if (y.topArtists[0]) sq('headliner', 'My headliner', y.topArtists[0].artist, `${fmtHours(y.topArtists[0].hours)} · ${pct(y.topArtists[0].hours / Math.max(1, y.hours))} of my year`);
+  if (p.earworms[0]) sq('earworm', 'Stuck in my head', p.earworms[0].track, `${p.earworms[0].artist} · on repeat ${p.earworms[0].loopDays} days`, C.coral);
+  if (p.depth?.deepest) sq('deepest', 'My deepest cut', p.depth.deepest.artist, `${fmtListeners(p.depth.deepest.listeners)} listeners worldwide — I played them ${p.depth.deepest.plays} times`);
+  if (p.atlas) sq('atlas', 'My music came from', `${p.atlas.countries} countries`, p.atlas.top.slice(0, 3).map((c) => c.name).join(' · '), C.moss);
+  if (p.comeback) sq('comeback', 'My comeback of the year', p.comeback.artist, `back after ${Math.round(p.comeback.gapDays / 30)} months`);
+  if (p.streak) sq('streak', 'Never missed a day', `${p.streak.days} days`, `in a row, ${fmtDay(p.streak.from)} – ${fmtDay(p.streak.to)}`);
+  sq('code', `${p.matrix.code} — my matrix code`, p.matrix.name, p.matrix.line);
+  return out;
 }
 
 // ── rendering ─────────────────────────────────────────────────────────────────────────────────────
